@@ -27,6 +27,22 @@ T3 Code runs the coding agents on your machine and gives them one fast interface
 
 It works with Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and any [ACP](./docs/user/providers-acp.md) agent. If an agent is set up on your computer, T3 Code can control it.
 
+## About this fork
+
+This is RevylAI's unofficial fork of T3 Code. It is not affiliated with or endorsed by T3 Tools, Inc. It adds one thing: an alpha **Revyl device host**, proposed upstream in [discussion #34732](https://github.com/pingdotgg/t3code/discussions/34732).
+
+With it, the Device panel streams [Revyl](https://revyl.ai) cloud iOS simulators and Android emulators. You can tap, swipe, type, rotate, and press Home or Back. Agents open the same devices and take screenshots with the device tools (`device_list`, `device_open`, `device_screenshot`). If your Revyl organization has persistent Macs, the panel also lists them, and a stopped Mac starts again with its disk intact.
+
+### Run it with a Revyl key
+
+1. Install [Vite+](https://vite.plus) (`curl -fsSL https://vite.plus | bash`), then open a new terminal.
+2. `git clone -b feat/revyl-device-host-v2 https://github.com/RevylAI/t3code && cd t3code && vp i`
+3. `REVYL_API_KEY=<your key> vp run dev`, then open the pairing URL it prints.
+4. Turn on **Settings → Labs → Revyl device hosts (alpha)**. In **Settings → Devices**, turn on **Use devices**, then choose **Add source → Revyl (alpha)**. Leave the API key empty to use `REVYL_API_KEY`. Set an **iOS app URL** (a zipped simulator `.app`) and an **Android app URL** (an `.apk`).
+5. Open the Device panel and start a Revyl device. Sessions bill your Revyl organization until they end.
+
+[Revyl hosts](./docs/user/devices.md#revyl-hosts-alpha) covers limits, Macs, and `REVYL_API_URL`.
+
 ## What you get
 
 - **Your subscriptions.** T3 Code does not resell tokens. It drives the agents you are already signed in to.
