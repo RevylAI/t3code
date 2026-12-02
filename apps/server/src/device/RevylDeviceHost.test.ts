@@ -70,7 +70,14 @@ const fakeRevyl = Effect.gen(function* () {
   const macActions = yield* Queue.unbounded<unknown>();
   const computers = new Map<
     string,
-    { computer_id: string; state: string; run_session_id: string; runs: number }
+    {
+      computer_id: string;
+      name?: string;
+      created_at?: string;
+      state: string;
+      run_session_id: string;
+      runs: number;
+    }
   >();
   let rotated = false;
   let sessionEnded = false;
@@ -476,6 +483,34 @@ describe("Revyl device host", () => {
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
+  it.effect("keeps a session's agent-device lease alive while the panel shows it", () =>
+    Effect.gen(function* () {
+      const revyl = yield* fakeRevyl;
+      const { scope, ready } = yield* openAndroid(revyl);
+      const helper = "/vendor/serve-sim/helper/" + RUN_ID;
+      yield* TestClock.adjust("1 minute");
+      expect(revyl.ran("appstate")).toHaveLength(0);
+
+      yield* ready.serve!(
+        post("/x", { type: "offer", sdp: "offer-sdp", sessionId: "view-a", codec: "h264" }),
+        helper + "/webrtc/offer",
+        new URLSearchParams(),
+      );
+      yield* TestClock.adjust("1 minute");
+      yield* TestClock.adjust("1 minute");
+      expect(revyl.ran("appstate")).toHaveLength(2);
+
+      yield* ready.serve!(
+        post("/x", { sessionId: "view-a" }),
+        helper + "/webrtc/close",
+        new URLSearchParams(),
+      );
+      yield* TestClock.adjust("2 minutes");
+      expect(revyl.ran("appstate")).toHaveLength(2);
+      yield* Scope.close(scope, Exit.void);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
   it.effect("serves the panel serve-sim's WebRTC signalling from Revyl's WHEP stream", () =>
     Effect.gen(function* () {
       const revyl = yield* fakeRevyl;
@@ -875,6 +910,34 @@ describe("Revyl Macs", () => {
         yield* Scope.close(scope, Exit.void);
         expect(revyl.computers.get("mac-busy")?.state).toBe("running");
       }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("names a listed Mac by its name, else by when it was created", () =>
+    Effect.gen(function* () {
+      const revyl = yield* fakeRevyl;
+      revyl.computers.set("mac-named", {
+        computer_id: "mac-named",
+        name: "design-review",
+        state: "stopped",
+        run_session_id: "run-1",
+        runs: 1,
+      });
+      revyl.computers.set("mac-dated", {
+        computer_id: "mac-dated",
+        created_at: "2026-12-02T05:31:12Z",
+        state: "stopped",
+        run_session_id: "run-1",
+        runs: 1,
+      });
+      const scope = yield* Scope.make();
+      const host = yield* makeHost(revyl, config({ macs: true }), scope);
+      const ready = yield* host.ensureReady(() => Effect.void);
+      const names = (yield* ready.devices.list).devices
+        .filter((device) => device.platform === "macos")
+        .map(({ name }) => name);
+      expect(names).toEqual(["New Revyl Mac", "design-review", "Revyl Mac from Dec 2, 05:31 UTC"]);
+      yield* Scope.close(scope, Exit.void);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
   it.effect("stops a Mac nobody has opened or typed into for its idle time", () =>
