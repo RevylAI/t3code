@@ -117,9 +117,8 @@ host, and choose **Sign in with Revyl**. The browser opens on the computer
 running the environment's server, so finish signing in there. While signed in,
 Macs use the sign-in and phones keep using the API key. When Revyl ends the
 sign-in, Macs stop working until you sign in again or sign out to return to
-the key. T3 asks for the `account.read`, `computers`, `computers.view`, and
-`computers.control` scopes. Revyl does not stream a Mac's screen to a sign-in
-yet, so opening a Mac while signed in fails with that reason until it does.
+the key. T3 asks for the `account.read` and `computers` scopes; when Revyl
+refuses a Mac request, the panel shows Revyl's reason.
 
 ## Device tool updates
 

@@ -698,17 +698,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
         `/api/v1/execution/device-sessions/${encodeURIComponent(runSessionId)}?include_computers=true`,
       ).pipe(
         Effect.flatMap(decodeScreenFeed),
-        Effect.flatMap((feed) =>
-          feed.whep_url
-            ? Effect.succeed({ ...feed, whep_url: feed.whep_url })
-            : credential === null
-              ? Effect.fail(
-                  unavailable(
-                    "Revyl does not stream a Mac's screen to Sign in with Revyl yet. Sign out of Revyl in Settings to use the API key.",
-                  ),
-                )
-              : Effect.succeed(null),
-        ),
+        Effect.map((feed) => (feed.whep_url ? { ...feed, whep_url: feed.whep_url } : null)),
       ),
       "publish its screen",
     );

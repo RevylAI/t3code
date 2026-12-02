@@ -81,7 +81,6 @@ const fakeRevyl = Effect.gen(function* () {
   >();
   let rotated = false;
   let sessionEnded = false;
-  let oauthFeed: "noStream" | "refused" = "noStream";
   const http = HttpClient.make((request) =>
     Effect.sync(() => {
       const url = new URL(request.url);
@@ -117,24 +116,22 @@ const fakeRevyl = Effect.gen(function* () {
           refresh_token: "oauth-refresh-2",
           expires_in: 3600,
         });
-      // Revyl gives Sign in with Revyl no unauthenticated WHEP stream: none, or a refusal.
+      // An organization whose Revyl refuses Sign in with Revyl the Mac's screen feed.
       if (
         request.headers.authorization === "Bearer oauth-access" &&
         url.pathname.includes("/device-sessions/")
       )
-        return oauthFeed === "noStream"
-          ? json({ status: "running", whep_url: null, screen_width: 1280, screen_height: 800 })
-          : json(
-              {
-                detail: {
-                  error: "not_available_to_oauth_apps",
-                  message: "OAuth apps can't use this endpoint.",
-                  required_scope: null,
-                },
-                code: "access_denied",
-              },
-              403,
-            );
+        return json(
+          {
+            detail: {
+              error: "not_available_to_oauth_apps",
+              message: "OAuth apps can't use this endpoint.",
+              required_scope: null,
+            },
+            code: "access_denied",
+          },
+          403,
+        );
       if (
         request.headers.authorization !== "Bearer revyl-key" &&
         request.headers.authorization !== "Bearer oauth-access"
@@ -228,20 +225,7 @@ const fakeRevyl = Effect.gen(function* () {
   const endSession = () => {
     sessionEnded = true;
   };
-  const answerOAuthFeed = (answer: typeof oauthFeed) => {
-    oauthFeed = answer;
-  };
-  return {
-    http,
-    runner,
-    requests,
-    ran,
-    actions,
-    macActions,
-    computers,
-    endSession,
-    answerOAuthFeed,
-  };
+  return { http, runner, requests, ran, actions, macActions, computers, endSession };
 });
 
 const makeSecretResolver = () =>
@@ -804,21 +788,11 @@ describe("Revyl Macs", () => {
       }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
-  it.effect.each([
-    [
-      "noStream",
-      "Revyl does not stream a Mac's screen to Sign in with Revyl yet. Sign out of Revyl in Settings to use the API key.",
-    ],
-    [
-      "refused",
-      "Revyl does not let Sign in with Revyl do this yet (not_available_to_oauth_apps). Sign out of Revyl in Settings to use the API key.",
-    ],
-  ] as const)(
-    "signed in with Revyl, runs a Mac's lifecycle on the sign-in, refreshing once on a 401, and fails at once with a reason when the feed is %s",
-    ([feed, reason]) =>
+  it.effect(
+    "signed in with Revyl, runs a Mac's lifecycle on the sign-in, refreshing once on a 401, and says why Revyl refuses its screen",
+    () =>
       Effect.gen(function* () {
         const revyl = yield* fakeRevyl;
-        revyl.answerOAuthFeed(feed);
         const scope = yield* Scope.make();
         const host = yield* makeHost(
           revyl,
@@ -841,7 +815,11 @@ describe("Revyl Macs", () => {
         );
 
         const refused = yield* Effect.flip(ready.devices.boot(catalog!));
-        expect(refused).toMatchObject({ _tag: "DeviceBootError", diagnostics: reason });
+        expect(refused).toMatchObject({
+          _tag: "DeviceBootError",
+          diagnostics:
+            "Revyl does not let Sign in with Revyl do this yet (not_available_to_oauth_apps). Sign out of Revyl in Settings to use the API key.",
+        });
         const create = revyl.requests.find(
           (request) => request.method === "POST" && request.url.endsWith("/api/v1/computer-runs"),
         );
