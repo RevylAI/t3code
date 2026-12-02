@@ -38,8 +38,9 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
 
 /**
- * The one scope Sign in with Revyl asks for: a partner connection's workspace access, acting as
- * the person. Unset, the authorize request carries no `scope` and Revyl grants its default.
+ * The one scope Sign in with Revyl asks for. Revyl's only scope is `workspace`, a partner
+ * connection's access acting as the person; unset, the authorize request omits `scope` and Revyl
+ * grants `workspace` anyway.
  */
 export const REVYL_OAUTH_SCOPE: string | undefined = undefined;
 const ISSUER_PATH = "/api/v1/oauth2";
