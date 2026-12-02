@@ -137,6 +137,11 @@ export const RevylDeviceHostConfig = Schema.Struct({
   macIdleMinutes: Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 240 })).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(15)),
   ),
+  /**
+   * The registered client id of a public Revyl OAuth app. Signed in with it, Revyl Macs use the
+   * sign-in instead of the API key; phones always use the API key.
+   */
+  oauthClientId: Schema.optional(TrimmedString.check(Schema.isMaxLength(128))),
 });
 export type RevylDeviceHostConfig = typeof RevylDeviceHostConfig.Type;
 
@@ -201,6 +206,26 @@ export type DeviceSimlockIdentity = typeof DeviceSimlockIdentity.Type;
 
 export class DeviceSimlockIdentityError extends Schema.TaggedError<DeviceSimlockIdentityError>()(
   "DeviceSimlockIdentityError",
+  { reason: Schema.String },
+) {
+  override get message(): string {
+    return this.reason;
+  }
+}
+
+export const DeviceRevylAccountInput = Schema.Struct({ hostId: DeviceHostId });
+export type DeviceRevylAccountInput = typeof DeviceRevylAccountInput.Type;
+
+/** A saved Revyl host's Sign in with Revyl state on this server. `ended`: Revyl refused a refresh. */
+export const DeviceRevylAccount = Schema.Struct({
+  status: Schema.Literals(["signedOut", "signedIn", "ended"]),
+  /** Who signed in, and in which organization, when Revyl said. */
+  account: Schema.optional(Schema.String),
+});
+export type DeviceRevylAccount = typeof DeviceRevylAccount.Type;
+
+export class DeviceRevylAuthError extends Schema.TaggedError<DeviceRevylAuthError>()(
+  "DeviceRevylAuthError",
   { reason: Schema.String },
 ) {
   override get message(): string {

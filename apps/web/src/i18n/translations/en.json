@@ -13348,5 +13348,14 @@
   "e3d1a5914cf23c08": "Mac snapshot",
   "67a5d0ad9ce29e74": "Clean Mac",
   "5f625a0892bec5cd": "A Mac keeps its disk when it stops. It stops when its device closes, or after the idle minutes with nobody opening or typing into it, and starts again when opened.",
-  "97df44304fca8f42": "This device is no longer open. Open it again from the device list."
+  "97df44304fca8f42": "This device is no longer open. Open it again from the device list.",
+  "885a8b3714f09e46": "Signed in as {account}",
+  "ceb9fbab695b8593": "Signed in with Revyl",
+  "7f632dbed358d1d3": "Sign in with Revyl",
+  "a656dc69a38a3639": "Sign out",
+  "99b10baacd359e1e": "Sign in with Revyl client ID",
+  "06b77f3c66438d3b": "Save the host with a client ID to sign in.",
+  "547880c4244d6119": "Finish signing in to Revyl in the browser on the server's computer.",
+  "e2fa8ab80b979b14": "Revyl ended this sign-in. Sign in again, or sign out to use the API key.",
+  "fdad26fb3905aad6": "Signed in, Revyl Macs use the sign-in instead of the API key; phones keep using the key."
 }

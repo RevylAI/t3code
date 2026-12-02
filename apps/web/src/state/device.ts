@@ -170,6 +170,14 @@ export const deviceEasAccountCheck = createEnvironmentRpcQueryAtomFamily(connect
   idleTtlMs: 0,
 });
 
+/** A saved Revyl host's Sign in with Revyl state, checked as its editor opens. */
+export const deviceRevylAccountCheck = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
+  label: "environment-data:device:revyl-account-check",
+  tag: WS_METHODS.deviceRevylAccount,
+  staleTimeMs: 0,
+  idleTtlMs: 0,
+});
+
 /** Who a Simlock token is, checked as the host editor's URL and token fields change. */
 export const deviceSimlockIdentityCheck = createEnvironmentRpcQueryAtomFamily(
   connectionAtomRuntime,

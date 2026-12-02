@@ -375,6 +375,9 @@ import {
   DeviceSimlockIdentity,
   DeviceSimlockIdentityError,
   DeviceSimlockIdentityInput,
+  DeviceRevylAccount,
+  DeviceRevylAccountInput,
+  DeviceRevylAuthError,
   DeviceHostSummary,
   DeviceOpenInput,
   DeviceServiceState,
@@ -596,6 +599,9 @@ export const WS_METHODS = {
   deviceTestHost: "device.testHost",
   deviceEasAccount: "device.easAccount",
   deviceSimlockIdentity: "device.simlockIdentity",
+  deviceRevylAccount: "device.revylAccount",
+  deviceRevylSignIn: "device.revylSignIn",
+  deviceRevylSignOut: "device.revylSignOut",
   deviceOpen: "device.open",
   deviceClose: "device.close",
   deviceShutdown: "device.shutdown",
@@ -2170,6 +2176,16 @@ const WsDeviceSimlockIdentityRpc = Rpc.make(WS_METHODS.deviceSimlockIdentity, {
   error: Schema.Union([DeviceSimlockIdentityError, EnvironmentAuthorizationError]),
 });
 
+const revylAccountRpc = {
+  payload: DeviceRevylAccountInput,
+  success: DeviceRevylAccount,
+  error: Schema.Union([DeviceRevylAuthError, EnvironmentAuthorizationError]),
+};
+const WsDeviceRevylAccountRpc = Rpc.make(WS_METHODS.deviceRevylAccount, revylAccountRpc);
+/** Runs the whole browser sign-in on the server's machine, so it answers when the sign-in ends. */
+const WsDeviceRevylSignInRpc = Rpc.make(WS_METHODS.deviceRevylSignIn, revylAccountRpc);
+const WsDeviceRevylSignOutRpc = Rpc.make(WS_METHODS.deviceRevylSignOut, revylAccountRpc);
+
 const WsDeviceListRpc = Rpc.make(WS_METHODS.deviceList, {
   payload: DeviceListInput,
   success: DeviceServiceState,
@@ -2821,6 +2837,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsDeviceTestHostRpc,
   WsDeviceEasAccountRpc,
   WsDeviceSimlockIdentityRpc,
+  WsDeviceRevylAccountRpc,
+  WsDeviceRevylSignInRpc,
+  WsDeviceRevylSignOutRpc,
   WsDeviceOpenRpc,
   WsDeviceCloseRpc,
   WsDeviceShutdownRpc,

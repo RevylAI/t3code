@@ -3631,6 +3631,9 @@ export const layerWsRpc = (
         [WS_METHODS.deviceTestHost]: (input) => deviceService.testHost(input),
         [WS_METHODS.deviceEasAccount]: (input) => deviceService.easAccount(input),
         [WS_METHODS.deviceSimlockIdentity]: (input) => deviceService.simlockIdentity(input),
+        [WS_METHODS.deviceRevylAccount]: (input) => deviceService.revylAccount(input),
+        [WS_METHODS.deviceRevylSignIn]: (input) => deviceService.revylSignIn(input),
+        [WS_METHODS.deviceRevylSignOut]: (input) => deviceService.revylSignOut(input),
         [WS_METHODS.deviceList]: (input) =>
           input.inspectOnly && !input.updateTool
             ? deviceService.inspect
