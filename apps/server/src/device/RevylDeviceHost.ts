@@ -14,6 +14,7 @@ import {
   type RevylDeviceHostConfig,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -73,6 +74,8 @@ const MAC_START_ATTEMPTS = 8;
 const MAC_START_RETRY = Duration.seconds(15);
 const MAC_POLL = Duration.seconds(3);
 const MAC_IDLE_CHECK = Duration.minutes(1);
+/** agent-device holds a cloud device for 5 minutes past its last command; this keeps a watched one. */
+const LEASE_HEARTBEAT = Duration.minutes(1);
 
 const IceServer = Schema.Struct({
   urls: Schema.Union([Schema.String, Schema.Array(Schema.String)]),
@@ -88,9 +91,30 @@ const decodeWorkerConnection = Schema.decodeUnknownEffect(
 );
 const PersistentComputer = Schema.Struct({
   computer_id: Schema.String,
+  name: Schema.optional(Schema.NullOr(Schema.String)),
+  created_at: Schema.optional(Schema.NullOr(Schema.String)),
   state: Schema.String,
   run_session_id: Schema.optional(Schema.NullOr(Schema.String)),
 });
+
+const MAC_CREATED = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+  timeZone: "UTC",
+});
+
+/** A Mac's own name, else when it was created, so the panel never lists a bare computer id. */
+const macName = (computer: typeof PersistentComputer.Type) => {
+  if (computer.name) return computer.name;
+  return Option.match(Option.flatMap(Option.fromNullishOr(computer.created_at), DateTime.make), {
+    onNone: () => `Revyl Mac ${computer.computer_id.slice(0, 8)}`,
+    onSome: (created) =>
+      `Revyl Mac from ${MAC_CREATED.format(DateTime.toEpochMillis(created))} UTC`,
+  });
+};
 const decodePersistentComputers = Schema.decodeUnknownEffect(
   Schema.Struct({ computers: Schema.Array(PersistentComputer) }),
 );
@@ -888,10 +912,17 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
       if (stops !== stopsAtOpen)
         return yield* unavailable("Device support stopped while the device was opening.");
       leases.set(lease.runId, lease);
+      const heartbeat = Effect.sleep(LEASE_HEARTBEAT).pipe(
+        Effect.andThen(() =>
+          lease.views.size > 0 ? agentDevice(lease, ["appstate"]).pipe(Effect.ignore) : Effect.void,
+        ),
+        Effect.forever,
+      );
       yield* FiberMap.run(
         maxAge,
         lease.runId,
         Effect.sleep(Duration.minutes(config.maxSessionMinutes)).pipe(
+          Effect.raceFirst(heartbeat),
           Effect.andThen(
             Effect.logInfo("Ending Revyl session at its maximum age", { runId: lease.runId }),
           ),
@@ -951,7 +982,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
                 ...listedMacs.map((computer): DeviceHost.HostDevice => ({
                   id: computer.computer_id,
                   platform: "macos",
-                  name: `Revyl Mac ${computer.computer_id}`,
+                  name: macName(computer),
                   version: "macOS",
                   booted:
                     macs.has(computer.computer_id) ||
