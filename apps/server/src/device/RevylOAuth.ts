@@ -38,7 +38,12 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
 
 /** `computers` covers persistent Mac lifecycle; `account.read` names who signed in. */
-const REVYL_OAUTH_SCOPES = ["account.read", "computers"] as const;
+const REVYL_OAUTH_SCOPES = [
+  "account.read",
+  "computers",
+  "computers.view",
+  "computers.control",
+] as const;
 const ISSUER_PATH = "/api/v1/oauth2";
 const METADATA_PATH = `/.well-known/oauth-authorization-server${ISSUER_PATH}`;
 const SIGN_IN_TIMEOUT = Duration.minutes(5);
