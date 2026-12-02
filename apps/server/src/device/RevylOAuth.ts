@@ -37,8 +37,11 @@ import {
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
 
-/** `computers` covers persistent Mac lifecycle; `account.read` names who signed in. */
-const REVYL_OAUTH_SCOPES = ["account.read", "computers"] as const;
+/**
+ * The one scope Sign in with Revyl asks for: a partner connection's workspace access, acting as
+ * the person. Unset, the authorize request carries no `scope` and Revyl grants its default.
+ */
+export const REVYL_OAUTH_SCOPE: string | undefined = undefined;
 const ISSUER_PATH = "/api/v1/oauth2";
 const METADATA_PATH = `/.well-known/oauth-authorization-server${ISSUER_PATH}`;
 const SIGN_IN_TIMEOUT = Duration.minutes(5);
@@ -51,6 +54,7 @@ const decodeMetadata = Schema.decodeUnknownEffect(
     authorization_endpoint: Schema.String,
     token_endpoint: Schema.String,
     revocation_endpoint: Schema.optional(Schema.String),
+    scopes_supported: Schema.optional(Schema.Array(Schema.String)),
   }),
 );
 type Metadata = Effect.Success<ReturnType<typeof decodeMetadata>>;
@@ -130,6 +134,12 @@ export const readCallback = (
   const code = url.searchParams.get("code");
   return code ? { _tag: "Code", code } : { _tag: "Ignored" };
 };
+
+/** Whether a Revyl that lists its scopes offers `scope`; one that lists none is asked anyway. */
+export const offersScope = (
+  metadata: { readonly scopes_supported?: ReadonlyArray<string> | undefined },
+  scope: string,
+) => metadata.scopes_supported?.includes(scope) ?? true;
 
 /** Why Revyl answered a request made with a Sign in with Revyl token 403. */
 export const refusalReason = (body: string) =>
@@ -366,6 +376,10 @@ export const make = Effect.gen(function* () {
     if (!clientId)
       return yield* failed(`Save a Sign in with Revyl client ID for ${host.label} first.`);
     const metadata = yield* discover(apiOrigin);
+    if (REVYL_OAUTH_SCOPE !== undefined && !offersScope(metadata, REVYL_OAUTH_SCOPE))
+      return yield* failed(
+        `${apiOrigin} does not offer the ${REVYL_OAUTH_SCOPE} scope Sign in with Revyl needs yet.`,
+      );
     const { verifier, challenge, state } = yield* makePkce;
     const callback = yield* Deferred.make<string, DeviceRevylAuthError>();
     const server = Context.get(
@@ -408,7 +422,7 @@ export const make = Effect.gen(function* () {
       response_type: "code",
       client_id: clientId,
       redirect_uri: redirectUri,
-      scope: REVYL_OAUTH_SCOPES.join(" "),
+      ...(REVYL_OAUTH_SCOPE === undefined ? {} : { scope: REVYL_OAUTH_SCOPE }),
       state,
       code_challenge: challenge,
       code_challenge_method: "S256",

@@ -171,6 +171,14 @@ describe("Sign in with Revyl PKCE", () => {
   });
 });
 
+describe("Sign in with Revyl scope discovery", () => {
+  it("asks for a scope only a Revyl that lists it, or lists none, offers", () => {
+    expect(RevylOAuth.offersScope({ scopes_supported: ["workspace"] }, "workspace")).toBe(true);
+    expect(RevylOAuth.offersScope({ scopes_supported: ["account.read"] }, "workspace")).toBe(false);
+    expect(RevylOAuth.offersScope({}, "workspace")).toBe(true);
+  });
+});
+
 describe("Sign in with Revyl refusals", () => {
   it("says why Revyl refused a signed-in request", () => {
     expect(
@@ -211,7 +219,6 @@ describe("Sign in with Revyl tokens", () => {
               refresh_token: "refresh-new",
               expires_in: 3600,
               token_type: "Bearer",
-              scope: "account.read computers",
             },
           }
         : { status: 400, body: { error: "invalid_grant" } },
@@ -243,11 +250,10 @@ describe("Sign in with Revyl tokens", () => {
 
       const authorize = new URL(revyl.launched[0]!);
       expect(authorize.origin + authorize.pathname).toBe(`${ISSUER}/authorize`);
-      expect(revyl.launched[0]).toContain("scope=account.read%20computers");
+      expect(authorize.searchParams.get("scope")).toBe(RevylOAuth.REVYL_OAUTH_SCOPE ?? null);
       expect(Object.fromEntries(authorize.searchParams)).toMatchObject({
         response_type: "code",
         client_id: "revylapp_t3",
-        scope: "account.read computers",
         code_challenge_method: "S256",
       });
       expect(authorize.searchParams.get("redirect_uri")).toMatch(
