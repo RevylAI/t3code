@@ -845,7 +845,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
 
   /** The organization's Revyl web apps, or null when Revyl did not list them. */
   const listWebApps = currentApiKey.pipe(
-    Effect.flatMap((apiKey) => revylJson(apiKey, "GET", "/api/v1/apps?platform=web&limit=50")),
+    Effect.flatMap((apiKey) => revylJson(apiKey, "GET", "/api/v1/apps/?platform=web&limit=50")),
     Effect.flatMap(decodeWebApps),
     Effect.map(({ items }) => items),
     Effect.tapError((cause) => Effect.logDebug("Revyl did not list web apps", { cause })),

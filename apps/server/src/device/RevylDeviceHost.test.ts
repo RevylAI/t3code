@@ -154,7 +154,7 @@ const fakeRevyl = Effect.gen(function* () {
             return json({ width: 1280, height: 800, png: btoa("mac-png") });
         }
       }
-      if (url.pathname === "/api/v1/apps")
+      if (url.pathname === "/api/v1/apps/")
         return json({ items: [{ id: "app-1", name: "Docs", platform: "web" }], total: 1 });
       if (url.pathname === "/api/v1/execution/start_device")
         return json({ session_id: "web-session", workflow_run_id: "web-run", platform: "web" });
