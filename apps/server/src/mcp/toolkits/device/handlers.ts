@@ -181,9 +181,12 @@ const pickDevice = Effect.fn("handlers.pickDevice")(function* (
     const { deviceId, hostId } = input;
     const devices = yield* DeviceService.DeviceService;
     const located = yield* devices.locateDevice({ deviceId, hostId }).pipe(mapLocateErrors);
-    if (Option.isSome(located) && located.value.platform === "macos")
+    if (
+      Option.isSome(located) &&
+      (located.value.platform === "macos" || located.value.platform === "web")
+    )
       return yield* new DeviceToolUnavailableError({
-        reason: `${deviceId} is a Mac, which device tools cannot drive. Use a simulator or emulator.`,
+        reason: `${deviceId} is ${located.value.platform === "macos" ? "a Mac" : "a web browser"}, which device tools cannot drive. Use a simulator or emulator.`,
       });
     if (Option.isSome(located)) return located.value;
     const target =
@@ -206,6 +209,7 @@ const pickDevice = Effect.fn("handlers.pickDevice")(function* (
     (device) =>
       device.hostId === hostId &&
       device.platform !== "macos" &&
+      device.platform !== "web" &&
       (input.platform === undefined || device.platform === input.platform),
   );
   if (candidates.length === 0) {

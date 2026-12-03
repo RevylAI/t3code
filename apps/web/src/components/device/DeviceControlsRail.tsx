@@ -64,7 +64,7 @@ export function DeviceControlsRail(props: {
       className="pointer-events-none absolute inset-y-0 right-0 z-10 flex w-14 flex-col items-center gap-2 overflow-y-auto [justify-content:safe_center] py-3 pr-2 [scrollbar-width:none]"
     >
       <div className="pointer-events-auto flex shrink-0 flex-col items-center gap-1 overflow-y-auto rounded-full border border-border/50 bg-background/80 p-2 shadow-sm [scrollbar-width:none]">
-        {props.platform === "macos" ? null : (
+        {props.platform === "macos" || props.platform === "web" ? null : (
           <RailButton
             tooltipSide={popupSide}
             label={gt("Home", { $context: "device home button" })}
@@ -132,7 +132,9 @@ export function DeviceControlsRail(props: {
               </RailButton>
             ) : null}
           </>
-        ) : props.hostKind === "simlock" || props.platform === "macos" ? null : (
+        ) : props.hostKind === "simlock" ||
+          props.platform === "macos" ||
+          props.platform === "web" ? null : (
           <RailButton
             tooltipSide={popupSide}
             label={gt("Rotate device")}

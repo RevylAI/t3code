@@ -4,7 +4,13 @@ import { Check, Minus } from "lucide-react";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const platformLabel = (platform: DevicePlatform) =>
-  platform === "macos" ? "macOS" : platform === "ios" ? "iOS" : "Android";
+  platform === "macos"
+    ? "macOS"
+    : platform === "web"
+      ? "Web"
+      : platform === "ios"
+        ? "iOS"
+        : "Android";
 
 export function DeviceHostAvailability({
   platforms,

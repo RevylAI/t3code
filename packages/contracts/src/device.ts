@@ -5,7 +5,7 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import { ThreadId, TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
 import { SettingsSecretValue } from "./settingsSecretValue.ts";
 
-export const DevicePlatform = Schema.Literals(["ios", "android", "macos"]);
+export const DevicePlatform = Schema.Literals(["ios", "android", "macos", "web"]);
 export type DevicePlatform = typeof DevicePlatform.Type;
 /** Phones and tablets, which agent-device drives; Macs are watched and driven through their screen. */
 export const MobileDevicePlatform = Schema.Literals(["ios", "android"]);
@@ -137,6 +137,8 @@ export const RevylDeviceHostConfig = Schema.Struct({
   macIdleMinutes: Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 240 })).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(15)),
   ),
+  /** Lists the organization's Revyl web apps, each opening in a cloud browser. */
+  webApps: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
 });
 export type RevylDeviceHostConfig = typeof RevylDeviceHostConfig.Type;
 

@@ -39,7 +39,13 @@ export function resolveDeviceMiniPlayerSourceSize(
     const width = 1_000;
     return {
       width,
-      height: width / (platform === "macos" ? 16 / 10 : platform === "ios" ? 9 / 19.5 : 9 / 20),
+      height:
+        width /
+        (platform === "macos" || platform === "web"
+          ? 16 / 10
+          : platform === "ios"
+            ? 9 / 19.5
+            : 9 / 20),
     };
   }
   const landscape =

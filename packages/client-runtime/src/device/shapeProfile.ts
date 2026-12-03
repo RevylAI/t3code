@@ -132,7 +132,7 @@ export function resolveDeviceShape(options: {
   const namedTablet = /\b(ipad|tablet)\b/i.test(name);
   const namedPhone = /\b(iphone|phone)\b/i.test(name);
   const tablet = namedTablet || (!namedPhone && options.portraitAspect >= 0.6);
-  if (options.platform === "macos") return MAC_DISPLAY_SHAPE;
+  if (options.platform === "macos" || options.platform === "web") return MAC_DISPLAY_SHAPE;
   return options.platform === "ios"
     ? tablet
       ? IOS_TABLET_SHAPE

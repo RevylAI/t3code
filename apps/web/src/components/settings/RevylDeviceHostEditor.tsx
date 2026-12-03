@@ -246,6 +246,26 @@ export function RevylDeviceHostEditor(props: {
                 </T>
               </p>
             ) : null}
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={draft.webApps}
+                disabled={props.busy}
+                onChange={(event) => {
+                  const webApps = event.target.checked;
+                  setDraft((current) => ({ ...current, webApps }));
+                }}
+              />
+              <span>{gt("Offer Revyl web apps")}</span>
+            </label>
+            {draft.webApps ? (
+              <p className="text-xs text-muted-foreground">
+                <T>
+                  The Device panel lists the organization's Revyl web apps. Each opens in a cloud
+                  browser that ends when its device closes, or after the session minutes.
+                </T>
+              </p>
+            ) : null}
             <div className="grid grid-cols-2 gap-3 text-sm">
               {limit("maxSessions", gt("Sessions at once"), 1, 10)}
               {limit("maxSessionMinutes", gt("Session minutes"), 5, 120)}
