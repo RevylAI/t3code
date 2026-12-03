@@ -536,6 +536,14 @@ const catalogId = (platform: MobileDevicePlatform) => `revyl:${platform}`;
 const platformName = (platform: MobileDevicePlatform) => (platform === "ios" ? "iOS" : "Android");
 const deviceKind = (platform: MobileDevicePlatform) =>
   platform === "ios" ? "iOS simulator" : "Android emulator";
+/** A device id from a hub path segment, or null for one that is not valid percent-encoding. */
+const decodeSegment = (segment: string) => {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+};
 const RUN_ID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
 export const make = Effect.fn("RevylDeviceHost.make")(function* (
@@ -1633,8 +1641,8 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
   )(function* (request, hubPath, search) {
     const stream = STREAM_PATH.exec(hubPath);
     const webrtc = WEBRTC_PATH.exec(hubPath);
-    // Device ids are Revyl run ids, which URL encoding leaves unchanged.
-    const deviceId = stream?.[1] ?? webrtc?.[1] ?? search.get("device");
+    const segment = stream?.[1] ?? webrtc?.[1];
+    const deviceId = segment === undefined ? search.get("device") : decodeSegment(segment);
     const notFound = HttpServerResponse.text("Not Found", { status: 404 });
     const mac = deviceId === null ? undefined : macs.get(deviceId);
     const web = deviceId === null ? undefined : webs.get(deviceId);

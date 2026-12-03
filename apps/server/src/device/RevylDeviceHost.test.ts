@@ -1063,7 +1063,7 @@ describe("Revyl web apps", () => {
 
       const answer = yield* ready.serve!(
         post("/x", { type: "offer", sdp: "offer-sdp", sessionId: "view-a", codec: "h264" }),
-        `/vendor/serve-sim/helper/${deviceId}/webrtc/offer`,
+        `/vendor/serve-sim/helper/${encodeURIComponent(deviceId)}/webrtc/offer`,
         new URLSearchParams(),
       );
       expect(yield* Effect.promise(() => webResponse(answer).json())).toEqual({
