@@ -108,6 +108,20 @@ a drag drags. Typing goes to the focused app, and shortcuts such as Command-C
 are sent as shortcuts. Agents do not drive a Mac through device tools; run T3
 Code on the Mac itself for that.
 
+### Revyl web apps
+
+Turn on **Offer Revyl web apps** for a host to list your organization's Revyl
+web apps under **Revyl web apps**. Add a web app in Revyl first; T3 opens the
+ones Revyl already has. Opening one starts a cloud browser on the app's URL,
+which ends when you close it with **End Revyl session**, after the host's
+**Session minutes**, or when the host stops.
+
+The panel shows the page. A tap clicks, a long press holds, and a drag scrolls
+the page the way a finger would. Typing goes to the focused field, Enter, Tab,
+Backspace, Escape and the arrow keys are sent as keys, and Command or Control
+with A, C or V selects all, copies or pastes inside the browser. Agents do not
+drive a web app through device tools.
+
 ## Device tool updates
 
 The T3 server manages device hub and `agent-device` versions automatically on itself and SSH hosts. Check versions in **Settings → Devices → Check versions**; update the remote T3 server to receive newer device tools.
