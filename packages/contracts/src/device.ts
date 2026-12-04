@@ -729,11 +729,14 @@ export type DeviceToolOpenInput = typeof DeviceToolOpenInput.Type;
 
 export const DeviceToolOpenResult = Schema.Struct({
   device: DeviceSummary,
-  agentDevice: Schema.Struct({
-    command: Schema.String,
-    targetArgs: Schema.Array(Schema.String),
-    session: Schema.String,
-  }),
+  /** Absent for a Mac or web browser, which `device_input` drives instead. */
+  agentDevice: Schema.optional(
+    Schema.Struct({
+      command: Schema.String,
+      targetArgs: Schema.Array(Schema.String),
+      session: Schema.String,
+    }),
+  ),
   quickStart: Schema.String,
 });
 export type DeviceToolOpenResult = typeof DeviceToolOpenResult.Type;
@@ -758,6 +761,51 @@ export const DeviceToolScreenshotResult = Schema.Struct({
   }),
 });
 export type DeviceToolScreenshotResult = typeof DeviceToolScreenshotResult.Type;
+
+const ScreenCoordinate = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8192 }));
+
+/** One input to a Mac or web browser screen, in the pixels of its `device_screenshot`. */
+export const DeviceScreenAction = Schema.Struct({
+  action: Schema.Literals([
+    "click",
+    "double_click",
+    "right_click",
+    "drag",
+    "scroll",
+    "type",
+    "key",
+    "navigate",
+  ]).annotate({
+    description:
+      "click, double_click, right_click: x,y or target. drag: x,y to toX,toY. scroll: x,y, direction. type: text. key: keys. navigate (web): url.",
+  }),
+  x: Schema.optional(ScreenCoordinate),
+  y: Schema.optional(ScreenCoordinate),
+  target: Schema.optional(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000)).annotate({
+      description: "Instead of x,y: what to click, as seen, such as 'the Search field'.",
+    }),
+  ),
+  toX: Schema.optional(ScreenCoordinate),
+  toY: Schema.optional(ScreenCoordinate),
+  direction: Schema.optional(Schema.Literals(["up", "down", "left", "right"])),
+  amount: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 }))),
+  text: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
+  keys: Schema.optional(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)).annotate({
+      description:
+        "A key or chord: enter, escape, tab, backspace, up, cmd+c, shift+tab. A web app takes only those and cmd+a/c/v.",
+    }),
+  ),
+  url: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8192))),
+});
+export type DeviceScreenAction = typeof DeviceScreenAction.Type;
+
+export const DeviceToolInputInput = Schema.Struct({
+  ...DeviceToolTargetInput.fields,
+  ...DeviceScreenAction.fields,
+});
+export type DeviceToolInputInput = typeof DeviceToolInputInput.Type;
 
 export const DeviceToolCloseInput = Schema.Struct({
   deviceId: Schema.optional(

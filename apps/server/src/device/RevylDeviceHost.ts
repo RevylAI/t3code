@@ -1,16 +1,17 @@
 /**
- * Alpha: Revyl cloud devices on an agent-device daemon per session, which agents drive, with the
- * panel served from Revyl's WHEP stream. Persistent Revyl Macs open by create or start and close by
- * stop, which saves their disk; they are watched and driven through Revyl screen actions only.
- * The organization's Revyl web apps open in cloud browsers, driven through Revyl's device proxy.
+ * Alpha: Revyl cloud devices on an agent-device daemon per session, with the panel served from
+ * Revyl's WHEP stream. Persistent Revyl Macs (Revyl screen actions) and the organization's web apps
+ * (cloud browsers on Revyl's device proxy) have no agent-device target, so agents drive them by `act`.
  */
 import {
+  DeviceActionUnavailableError,
   DeviceBootError,
   type DeviceHostSummary,
   DeviceHostUnavailableError,
   DeviceOperationError,
   type DevicePlatform,
   type DevicePlatformAvailability,
+  type DeviceScreenAction,
   type MobileDevicePlatform,
   type RevylDeviceHostConfig,
 } from "@t3tools/contracts";
@@ -50,6 +51,8 @@ import type { AgentDeviceCli } from "./SimlockDeviceHost.ts";
 const REVYL_API = "https://backend.revyl.ai";
 const PLUGIN = "@agent-device/revyl";
 const REQUEST_TIMEOUT = Duration.seconds(15);
+/** An agent's input waits for Revyl to find a described target and for the screen to settle. */
+const AGENT_ACTION_TIMEOUT = Duration.seconds(60);
 // The plugin waits up to four minutes for Revyl to report the device connected.
 const OPEN_TIMEOUT = Duration.minutes(5);
 const COMMAND_TIMEOUT = Duration.minutes(2);
@@ -511,6 +514,149 @@ export const webKeyAction = (usage: number, held: ReadonlySet<number>): WebPageA
     : null;
 };
 
+/** A Revyl request: the action, and the JSON body it takes. */
+export interface RevylAgentAction {
+  readonly action: string;
+  readonly body: Readonly<Record<string, unknown>>;
+}
+
+const point = (input: DeviceScreenAction) =>
+  input.target !== undefined ? { target: input.target } : { x: input.x, y: input.y };
+
+/**
+ * The screen action an agent's input becomes on a Mac, in screenshot pixels, or null for one a Mac
+ * does not take. Inputs arrive with the fields their action needs.
+ */
+const macAgentAction = (input: DeviceScreenAction): RevylAgentAction | null => {
+  switch (input.action) {
+    case "click":
+    case "double_click":
+    case "right_click":
+      return {
+        action: "click",
+        body: {
+          action: "click",
+          ...point(input),
+          ...(input.action === "right_click" ? { button: "right" } : {}),
+          ...(input.action === "double_click" ? { count: 2 } : {}),
+        },
+      };
+    case "drag":
+      return {
+        action: "drag",
+        body: {
+          action: "drag",
+          start_x: input.x,
+          start_y: input.y,
+          end_x: input.toX,
+          end_y: input.toY,
+        },
+      };
+    case "scroll":
+      return {
+        action: "scroll",
+        body: {
+          action: "scroll",
+          x: input.x,
+          y: input.y,
+          direction: input.direction,
+          amount: input.amount ?? 3,
+        },
+      };
+    case "type":
+      return { action: "type", body: { action: "type", text: input.text } };
+    case "key":
+      return { action: "key", body: { action: "key", keys: input.keys } };
+    case "navigate":
+      return null;
+  }
+};
+
+const WEB_SCROLL_STEP = 120;
+const WEB_AGENT_KEYS: Readonly<Record<string, string>> = {
+  enter: "ENTER",
+  return: "ENTER",
+  tab: "TAB",
+  backspace: "BACKSPACE",
+  escape: "ESCAPE",
+  esc: "ESCAPE",
+  up: "ARROWUP",
+  down: "ARROWDOWN",
+  left: "ARROWLEFT",
+  right: "ARROWRIGHT",
+  arrowup: "ARROWUP",
+  arrowdown: "ARROWDOWN",
+  arrowleft: "ARROWLEFT",
+  arrowright: "ARROWRIGHT",
+};
+const WEB_AGENT_MODIFIERS: Readonly<Record<string, WebModifier>> = {
+  ctrl: "ctrl",
+  control: "ctrl",
+  shift: "shift",
+  alt: "alt",
+  option: "alt",
+  cmd: "meta",
+  command: "meta",
+  meta: "meta",
+};
+
+/** A key chord such as `cmd+v` or `shift+tab` in a cloud browser, or null for one it does not take. */
+const webAgentKey = (keys: string): RevylAgentAction | null => {
+  const parts = keys.toLowerCase().split("+");
+  const key = parts.at(-1)!;
+  const modifiers = parts.slice(0, -1).map((part) => WEB_AGENT_MODIFIERS[part]);
+  if (modifiers.some((modifier) => modifier === undefined)) return null;
+  const held = [...new Set(modifiers as ReadonlyArray<WebModifier>)];
+  const named = WEB_AGENT_KEYS[key];
+  if (named) return { action: "key", body: { key: named, modifiers: held } };
+  if (held.length === 1 && (held[0] === "ctrl" || held[0] === "meta") && WEB_HOTKEYS.has(key))
+    return { action: "hotkey", body: { key: key.toUpperCase(), modifiers: ["ctrl"] } };
+  return held.length === 0 && key.length === 1
+    ? { action: "input", body: { text: key, clear_first: false } }
+    : null;
+};
+
+/**
+ * The device-proxy request an agent's input becomes in a cloud browser, in page pixels, or null for
+ * one a browser does not take. Inputs arrive with the fields their action needs.
+ */
+export const webAgentAction = (input: DeviceScreenAction): RevylAgentAction | null => {
+  switch (input.action) {
+    case "click":
+    case "right_click": {
+      const button = input.action === "right_click" ? { button: "right" } : {};
+      return input.target !== undefined
+        ? { action: "tap_target", body: { target: input.target, ...button } }
+        : { action: "tap", body: { x: input.x, y: input.y, ...button } };
+    }
+    case "double_click":
+      return input.target !== undefined
+        ? null
+        : { action: "double_tap", body: { x: input.x, y: input.y } };
+    case "drag":
+      return {
+        action: "drag",
+        body: { start_x: input.x, start_y: input.y, end_x: input.toX, end_y: input.toY },
+      };
+    case "scroll": {
+      const distance = (input.amount ?? 3) * WEB_SCROLL_STEP;
+      const [dx, dy] = {
+        up: [0, -distance],
+        down: [0, distance],
+        left: [-distance, 0],
+        right: [distance, 0],
+      }[input.direction ?? "down"];
+      return { action: "scroll", body: { x: input.x, y: input.y, dx, dy } };
+    }
+    case "type":
+      return { action: "input", body: { text: input.text, clear_first: false } };
+    case "key":
+      return webAgentKey(input.keys ?? "");
+    case "navigate":
+      return { action: "navigate", body: { url: input.url } };
+  }
+};
+
 /** The orientation Revyl can rotate to that is nearest the one the panel asked for. */
 export const revylOrientation = (requested: Orientation, precise: boolean) => {
   if (precise)
@@ -844,6 +990,48 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
       Effect.flatMap(decodeScreenshot),
       Effect.map(({ png }) => new Uint8Array(Buffer.from(png, "base64"))),
     );
+
+  const touchMac = (mac: Mac) =>
+    Clock.currentTimeMillis.pipe(
+      Effect.map((now) => {
+        mac.activeAt = now;
+      }),
+    );
+
+  /** An agent's input, failing with what Revyl said when it refuses one. */
+  const agentAct = (apiKey: string, route: string, body: unknown) =>
+    http
+      .execute(
+        HttpClientRequest.post(`${apiOrigin}${route}`).pipe(
+          HttpClientRequest.bodyJsonUnsafe(body),
+          HttpClientRequest.bearerToken(apiKey),
+        ),
+      )
+      .pipe(
+        Effect.flatMap((response) =>
+          response.status >= 200 && response.status < 300
+            ? Effect.void
+            : response.text.pipe(
+                Effect.orElseSucceed(() => ""),
+                Effect.flatMap((text) =>
+                  Effect.fail(
+                    new DeviceOperationError({
+                      operation: "input",
+                      reason: "command_failed",
+                      cause: `Revyl answered ${response.status}${text ? `: ${truncate(text, 300)}` : ""}`,
+                    }),
+                  ),
+                ),
+              ),
+        ),
+        Effect.timeout(AGENT_ACTION_TIMEOUT),
+        Effect.scoped,
+        Effect.mapError((cause) =>
+          cause._tag === "DeviceOperationError"
+            ? cause
+            : new DeviceOperationError({ operation: "input", reason: "request_failed", cause }),
+        ),
+      );
 
   const macAct = (mac: Mac, action: MacScreenAction) =>
     revylJson(mac.apiKey, "POST", computerRoute(mac.computerId, "/screen/actions"), {
@@ -1312,7 +1500,11 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
     }),
     screenshot: (device) => {
       const mac = macs.get(device.id);
-      if (mac) return macScreenshot(mac).pipe(Effect.mapError(operationError("screenshot")));
+      if (mac)
+        return touchMac(mac).pipe(
+          Effect.andThen(macScreenshot(mac)),
+          Effect.mapError(operationError("screenshot")),
+        );
       const web = webs.get(device.id);
       if (web) return proxyScreenshot(web).pipe(Effect.mapError(operationError("screenshot")));
       return Option.match(leaseFor(device.id), {
@@ -1321,11 +1513,30 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
         onSome: (lease) => screenshotOf(lease).pipe(Effect.mapError(operationError("screenshot"))),
       });
     },
+    act: Effect.fn("RevylDeviceHost.act")(function* (device, input) {
+      const mac = macs.get(device.id);
+      const web = webs.get(device.id);
+      const request = mac ? macAgentAction(input) : web ? webAgentAction(input) : null;
+      if (!request)
+        return yield* new DeviceActionUnavailableError({
+          operation: input.action === "key" ? `key ${input.keys}` : input.action,
+          platform: device.platform,
+          reason: "unsupported",
+        });
+      if (mac) {
+        yield* touchMac(mac);
+        return yield* agentAct(mac.apiKey, computerRoute(mac.computerId, "/screen/actions"), {
+          action: request.body,
+          screenshot: false,
+        });
+      }
+      return yield* agentAct(web!.apiKey, proxyRoute(web!, request.action), request.body);
+    }),
     agentEndpoint: (deviceId) =>
       macs.has(deviceId) || webs.has(deviceId)
         ? Effect.fail(
             unavailable(
-              `Device tools cannot drive a Revyl ${macs.has(deviceId) ? "Mac" : "web browser"}.`,
+              `agent-device cannot drive a Revyl ${macs.has(deviceId) ? "Mac" : "web browser"}; use device_input.`,
             ),
           )
         : Option.match(leaseFor(deviceId), {

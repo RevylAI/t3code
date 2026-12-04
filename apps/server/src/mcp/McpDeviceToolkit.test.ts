@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DeviceHostUnavailableError,
   DeviceId,
+  DeviceOperationError,
   type DevicePlatform,
   EnvironmentId,
   type OrchestrationV2ThreadShell,
@@ -213,7 +214,13 @@ it.effect("registers the device tools and returns the screenshot as image conten
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
       const names = server.tools.map(({ tool }) => tool.name).toSorted();
-      expect(names).toEqual(["device_close", "device_list", "device_open", "device_screenshot"]);
+      expect(names).toEqual([
+        "device_close",
+        "device_input",
+        "device_list",
+        "device_open",
+        "device_screenshot",
+      ]);
 
       const callWith = (capabilities: ReadonlyArray<McpInvocationContext.McpCapability>) =>
         Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities));
@@ -380,6 +387,98 @@ it.effect("device_open reports a failed host's setup error instead of no devices
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
         Layer.provide(layerFailed),
+        Layer.provide(layerProjectsMock),
+        Layer.provide(
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-device-toolkit-test-" }),
+        ),
+        Layer.provide(NodeServices.layer),
+      ),
+    ),
+  );
+});
+
+it.effect("opens a Revyl Mac without agent-device and drives it with device_input", () => {
+  const mac = {
+    hostId: "revyl",
+    id: "computer-1",
+    platform: "macos" as const,
+    name: "Revyl Mac",
+    version: "macOS",
+    booted: true,
+    physical: false,
+  };
+  const macState = {
+    ...state,
+    hosts: [{ ...state.hosts[0]!, id: "revyl", kind: "revyl" as const, label: "Revyl" }],
+    hostStatuses: { revyl: { status: "ready" as const } },
+    devices: [mac],
+  };
+  const macSession = { ...openSession, hostId: "revyl", deviceId: DeviceId.make(mac.id) };
+  const sent: Array<unknown> = [];
+  const layerMac = Layer.mock(DeviceService.DeviceService)({
+    state: Effect.succeed(macState),
+    list: Effect.succeed(macState),
+    locateDevice: () => Effect.succeedSome(mac),
+    agentReadinessIfSupported: () => Effect.succeed(readiness),
+    open: () => Effect.succeed({ ...macSession, platform: "macos" as const }),
+    agentTarget: () => Effect.die("agent-device must not target a Mac"),
+    sessionsForThread: () => Effect.succeed([macSession]),
+    locateSession: () => Effect.succeedSome(macSession),
+    act: (target, action) =>
+      action.text === "refused"
+        ? Effect.fail(
+            new DeviceOperationError({
+              operation: "input",
+              reason: "command_failed",
+              cause: "Revyl answered 409: the computer is not running",
+            }),
+          )
+        : Effect.sync(() => {
+            sent.push({ target, action });
+            return mac;
+          }),
+  });
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const call = (name: string, args: object) =>
+      server
+        .callTool({ name, arguments: args })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(["device"])),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    const text = (result: { content: ReadonlyArray<{ type: string; text?: string }> }) =>
+      result.content.flatMap((entry) => (entry.type === "text" ? [entry.text] : [])).join("\n");
+
+    const opened = yield* call("device_open", { deviceId: mac.id, hostId: "revyl" });
+    expect(opened.isError).toBe(false);
+    expect(opened.structuredContent).not.toHaveProperty("agentDevice");
+    expect(text(opened)).toContain("device_input");
+
+    const clicked = yield* call("device_input", { action: "click", target: "the Finder icon" });
+    expect(clicked.isError).toBe(false);
+    expect(sent).toEqual([
+      {
+        target: macSession,
+        action: { action: "click", target: "the Finder icon" },
+      },
+    ]);
+
+    const incomplete = yield* call("device_input", { action: "drag", x: 1, y: 2 });
+    expect(incomplete.isError).toBe(true);
+    expect(text(incomplete)).toContain("drag needs x, y, toX and toY.");
+
+    const refused = yield* call("device_input", { action: "type", text: "refused" });
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toContain("Revyl answered 409: the computer is not running");
+    expect(sent).toHaveLength(1);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      McpHttpServer.layerDeviceToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
+        Layer.provide(layerMac),
         Layer.provide(layerProjectsMock),
         Layer.provide(
           ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-device-toolkit-test-" }),

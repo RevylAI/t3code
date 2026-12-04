@@ -197,15 +197,17 @@ const fakeRevyl = Effect.gen(function* () {
         );
       if (url.pathname.endsWith("/reset_video")) return json({ success: true });
       const action =
-        /\/device-proxy\/[^/]+\/(tap|longpress|scroll|input|key|hotkey|set_orientation)$/.exec(
+        /\/device-proxy\/[^/]+\/(tap|tap_target|double_tap|longpress|drag|scroll|input|key|hotkey|navigate|set_orientation)$/.exec(
           url.pathname,
         )?.[1];
       if (action) {
         if (action === "set_orientation") rotated = true;
-        Queue.offerUnsafe(actions, {
-          action,
-          body: JSON.parse(new TextDecoder().decode((request.body as { body: Uint8Array }).body)),
-        });
+        const sent = JSON.parse(
+          new TextDecoder().decode((request.body as { body: Uint8Array }).body),
+        );
+        if (action === "navigate" && sent.url === "not-a-url")
+          return json({ detail: "url must start with http" }, 422);
+        Queue.offerUnsafe(actions, { action, body: sent });
         return json({ success: true });
       }
       return json({}, 404);
@@ -988,6 +990,45 @@ describe("Revyl Macs", () => {
   );
 });
 
+describe("Revyl Mac agent input", () => {
+  it.effect(
+    "clicks a described target, double-clicks, scrolls, and presses chords for an agent",
+    () =>
+      Effect.gen(function* () {
+        const revyl = yield* fakeRevyl;
+        const scope = yield* Scope.make();
+        const host = yield* makeHost(revyl, config({ macs: true }), scope);
+        const ready = yield* host.ensureReady(() => Effect.void);
+        const catalog = (yield* ready.devices.list).devices.find(
+          (device) => device.id === "revyl:macos",
+        )!;
+        const deviceId = yield* ready.devices.boot(catalog);
+        const mac = { ...catalog, id: deviceId, booted: true };
+
+        yield* ready.devices.act!(mac, { action: "click", target: "the Finder icon" });
+        yield* ready.devices.act!(mac, { action: "double_click", x: 10, y: 20 });
+        yield* ready.devices.act!(mac, { action: "scroll", x: 640, y: 400, direction: "down" });
+        yield* ready.devices.act!(mac, { action: "key", keys: "cmd+shift+n" });
+        const sent = [];
+        for (let index = 0; index < 4; index++) sent.push(yield* Queue.take(revyl.macActions));
+        expect(sent).toEqual([
+          { action: { action: "click", target: "the Finder icon" }, screenshot: false },
+          { action: { action: "click", x: 10, y: 20, count: 2 }, screenshot: false },
+          {
+            action: { action: "scroll", x: 640, y: 400, direction: "down", amount: 3 },
+            screenshot: false,
+          },
+          { action: { action: "key", keys: "cmd+shift+n" }, screenshot: false },
+        ]);
+        const refused = yield* Effect.flip(
+          ready.devices.act!(mac, { action: "navigate", url: "https://example.com" }),
+        );
+        expect(refused.message).toBe("Device navigate is not supported on macos.");
+        yield* Scope.close(scope, Exit.void);
+      }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+});
+
 describe("Revyl Mac keys", () => {
   it.each([
     [0x0b, [], { action: "type", text: "h" }],
@@ -1141,6 +1182,61 @@ describe("Revyl web apps", () => {
       yield* Scope.close(scope, Exit.void);
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
+});
+
+describe("Revyl web agent input", () => {
+  it.effect("clicks, scrolls, types, presses keys, and navigates in a browser for an agent", () =>
+    Effect.gen(function* () {
+      const revyl = yield* fakeRevyl;
+      const scope = yield* Scope.make();
+      const host = yield* makeHost(revyl, config({ webApps: true }), scope);
+      const ready = yield* host.ensureReady(() => Effect.void);
+      const app = (yield* ready.devices.list).devices.find((device) => device.platform === "web")!;
+      yield* ready.devices.boot(app);
+
+      yield* ready.devices.act!(app, { action: "click", target: "the Search field" });
+      yield* ready.devices.act!(app, { action: "right_click", x: 5, y: 6 });
+      yield* ready.devices.act!(app, { action: "type", text: "Revyl" });
+      yield* ready.devices.act!(app, { action: "key", keys: "enter" });
+      yield* ready.devices.act!(app, { action: "key", keys: "cmd+a" });
+      yield* ready.devices.act!(app, { action: "scroll", x: 640, y: 400, direction: "up" });
+      yield* ready.devices.act!(app, { action: "navigate", url: "https://example.com" });
+      const sent: Array<unknown> = [];
+      while (sent.length < 7) sent.push(yield* Queue.take(revyl.actions));
+      expect(sent).toEqual([
+        { action: "tap_target", body: { target: "the Search field" } },
+        { action: "tap", body: { x: 5, y: 6, button: "right" } },
+        { action: "input", body: { text: "Revyl", clear_first: false } },
+        { action: "key", body: { key: "ENTER", modifiers: [] } },
+        { action: "hotkey", body: { key: "A", modifiers: ["ctrl"] } },
+        { action: "scroll", body: { x: 640, y: 400, dx: 0, dy: -360 } },
+        { action: "navigate", body: { url: "https://example.com" } },
+      ]);
+
+      const refused = yield* Effect.flip(
+        ready.devices.act!(app, { action: "navigate", url: "not-a-url" }),
+      );
+      expect(refused._tag === "DeviceOperationError" && refused.cause).toBe(
+        'Revyl answered 422: {"detail":"url must start with http"}',
+      );
+      const unsupported = yield* Effect.flip(
+        ready.devices.act!(app, { action: "key", keys: "cmd+z" }),
+      );
+      expect(unsupported.message).toBe("Device key cmd+z is not supported on web.");
+      yield* Scope.close(scope, Exit.void);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.each([
+    ["shift+tab", { action: "key", body: { key: "TAB", modifiers: ["shift"] } }],
+    ["Escape", { action: "key", body: { key: "ESCAPE", modifiers: [] } }],
+    ["ctrl+v", { action: "hotkey", body: { key: "V", modifiers: ["ctrl"] } }],
+    ["x", { action: "input", body: { text: "x", clear_first: false } }],
+    ["cmd+shift+a", null],
+    ["hyper+a", null],
+  ] as const)("turns the chord %s into a page action", (keys, expected) => {
+    expect(RevylDeviceHost.webAgentAction({ action: "key", keys })).toEqual(expected);
+  });
 });
 
 describe("Revyl web keys", () => {

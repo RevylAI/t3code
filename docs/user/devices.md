@@ -105,8 +105,10 @@ need from Revyl.
 
 The panel shows the Mac's screen. A tap clicks, a long press right-clicks, and
 a drag drags. Typing goes to the focused app, and shortcuts such as Command-C
-are sent as shortcuts. Agents do not drive a Mac through device tools; run T3
-Code on the Mac itself for that.
+are sent as shortcuts. Agents open a Mac with `device_open`, look at it with
+`device_screenshot`, and drive it with `device_input`: clicks at a point or on a
+described target, double and right clicks, drags, scrolls, typing, and key
+chords.
 
 ### Revyl web apps
 
@@ -119,8 +121,9 @@ which ends when you close it with **End Revyl session**, after the host's
 The panel shows the page. A tap clicks, a long press holds, and a drag scrolls
 the page the way a finger would. Typing goes to the focused field, Enter, Tab,
 Backspace, Escape and the arrow keys are sent as keys, and Command or Control
-with A, C or V selects all, copies or pastes inside the browser. Agents do not
-drive a web app through device tools.
+with A, C or V selects all, copies or pastes inside the browser. Agents drive
+a web app the way they drive a Mac, with `device_input`, which can also open a
+URL in the browser.
 
 ## Device tool updates
 

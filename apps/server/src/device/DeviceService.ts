@@ -1,4 +1,5 @@
 import {
+  DeviceActionUnavailableError,
   type DeviceActionInput,
   type DeviceCloseInput,
   type DeviceConfigureInput,
@@ -13,6 +14,7 @@ import {
   type DeviceOpenInput,
   type DevicePlatform,
   DevicePlatformUnavailableError,
+  type DeviceScreenAction,
   type DeviceServiceState,
   type DeviceSession,
   type DeviceShutdownInput,
@@ -238,6 +240,11 @@ export class DeviceService extends Context.Service<
       readonly hostId?: DeviceHostId | undefined;
       readonly deviceId: DeviceId;
     }) => Effect.Effect<DeviceScreenshot, DeviceError>;
+    /** Input to a desktop screen (a Mac or web browser) that agent-device cannot drive. */
+    readonly act: (
+      input: { readonly hostId?: DeviceHostId | undefined; readonly deviceId: DeviceId },
+      action: DeviceScreenAction,
+    ) => Effect.Effect<DeviceSummary, DeviceError>;
     /**
      * The device an id names in the last listing. Ids are unique per host, not across hosts (an
      * Android AVD name can exist on two), so a hostId decides, and without one the id has to be
@@ -1047,6 +1054,20 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     },
   );
 
+  const act: DeviceService["Service"]["act"] = Effect.fn("DeviceService.act")(
+    function* (input, screenAction) {
+      const { ready, device } = yield* resolveDevice(input.hostId, input.deviceId);
+      if (!ready.devices.act)
+        return yield* new DeviceActionUnavailableError({
+          operation: screenAction.action,
+          platform: device.platform,
+          reason: "unsupported",
+        });
+      yield* ready.devices.act(device, screenAction);
+      return device;
+    },
+  );
+
   const resolveDevice = Effect.fn("DeviceService.resolveDevice")(function* (
     hostId: DeviceHostId | undefined,
     deviceId: DeviceId,
@@ -1324,6 +1345,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       detail,
       action,
       screenshot,
+      act,
       locateDevice,
       locateSession,
       readiness,
