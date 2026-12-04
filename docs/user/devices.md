@@ -57,6 +57,74 @@ The enrolled phones and tablets that are ready on a connected, undrained worker 
 - A leased phone has no stop button in the device list. Open it and choose **Return device to the pool**.
 - An iPhone's screen needs iOS 27 or later and a worker on Xcode 27 or later, and it takes no clicks or typing from the panel. Agents can still drive it.
 
+## Revyl hosts (alpha)
+
+[Revyl](https://revyl.ai) runs iOS simulators and Android emulators in the
+cloud. T3 starts them through agent-device's Revyl plugin, which it installs
+itself, and streams them to the Device panel over WebRTC. The integration is an
+alpha and may change.
+
+Turn on **Settings → Labs → Revyl device hosts (alpha)** and **Use devices** in
+Settings → Devices, then choose **Add source → Revyl (alpha)**. Give it a Revyl
+API key, or leave the key empty to use `REVYL_API_KEY` from the environment's
+server. Revyl installs an app on every new device, so set an **iOS app URL** (a
+zipped simulator `.app`) and an **Android app URL** (an `.apk`); a platform
+without one is not offered. Both must be HTTPS URLs Revyl can download.
+
+Sessions bill your Revyl organization from the moment they start, so each host
+caps **Sessions at once** and ends every session after its **Session minutes**.
+Closing a device with **End Revyl session**, removing the host, or stopping
+device support ends its sessions. If the server stops without ending them,
+each one ends at its session limit, and the host stops any it left behind the
+next time it starts.
+
+The panel shows the device's screen live. You can tap, long-press, swipe, and
+rotate it, and press Home, and Back on Android. Tap a text field, then type on
+your keyboard: Revyl enters text at the point you tapped, so a few keys typed
+quickly arrive together, and pasting is not offered. Without precise rotation
+support, a device turns between portrait and one landscape orientation. Agents
+drive the same session through `device_open`. A cloud
+device cannot reach development servers on your machine through localhost; use
+an address it can reach. To point T3 at another Revyl API, set
+`REVYL_API_URL` to its HTTPS origin on the environment's server.
+
+### Revyl Macs
+
+Turn on **Offer persistent Revyl Macs** for a host to list your organization's
+persistent Revyl Macs under **Revyl Macs**, along with **New Revyl Mac**. Your
+Revyl organization must have persistent Macs enabled. A new Mac starts from
+the host's **Mac snapshot**, by name or id, or from a clean Mac when the field
+is empty.
+
+A Mac keeps its disk when it stops. Opening a stopped Mac starts it again with
+its files and apps as they were, though nothing that was running survives.
+Closing it stops it and saves its disk, and so does leaving it open for the
+host's **Idle minutes** with nobody opening or typing into it. Stopped Macs
+still count toward your organization's limit, so delete those you no longer
+need from Revyl.
+
+The panel shows the Mac's screen. A tap clicks, a long press right-clicks, and
+a drag drags. Typing goes to the focused app, and shortcuts such as Command-C
+are sent as shortcuts. Agents open a Mac with `device_open`, look at it with
+`device_screenshot`, and drive it with `device_input`: clicks at a point or on a
+described target, double and right clicks, drags, scrolls, typing, and key
+chords.
+
+### Revyl web apps
+
+Turn on **Offer Revyl web apps** for a host to list your organization's Revyl
+web apps under **Revyl web apps**. Add a web app in Revyl first; T3 opens the
+ones Revyl already has. Opening one starts a cloud browser on the app's URL,
+which ends when you close it with **End Revyl session**, after the host's
+**Session minutes**, or when the host stops.
+
+The panel shows the page. A tap clicks, a long press holds, and a drag scrolls
+the page the way a finger would. Typing goes to the focused field, Enter, Tab,
+Backspace, Escape and the arrow keys are sent as keys, and Command or Control
+with A, C or V selects all, copies or pastes inside the browser. Agents drive
+a web app the way they drive a Mac, with `device_input`, which can also open a
+URL in the browser.
+
 ## Device tool updates
 
 The T3 server manages device hub and `agent-device` versions automatically on itself and SSH hosts. Check versions in **Settings → Devices → Check versions**; update the remote T3 server to receive newer device tools.

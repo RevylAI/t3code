@@ -5,8 +5,11 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import { ThreadId, TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
 import { SettingsSecretValue } from "./settingsSecretValue.ts";
 
-export const DevicePlatform = Schema.Literals(["ios", "android"]);
+export const DevicePlatform = Schema.Literals(["ios", "android", "macos", "web"]);
 export type DevicePlatform = typeof DevicePlatform.Type;
+/** Phones and tablets, which agent-device drives; Macs are watched and driven through their screen. */
+export const MobileDevicePlatform = Schema.Literals(["ios", "android"]);
+export type MobileDevicePlatform = typeof MobileDevicePlatform.Type;
 
 export const DeviceHostId = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
 export type DeviceHostId = typeof DeviceHostId.Type;
@@ -97,7 +100,53 @@ export const SimlockDeviceHostConfig = Schema.Struct({
 });
 export type SimlockDeviceHostConfig = typeof SimlockDeviceHostConfig.Type;
 
-export type DeviceHostConfig = SshDeviceHostConfig | EasDeviceHostConfig | SimlockDeviceHostConfig;
+const RevylAppUrl = TrimmedNonEmptyString.check(Schema.isPattern(/^https:\/\/\S+$/));
+
+/**
+ * Alpha: cloud iOS simulators and Android emulators from Revyl (https://revyl.ai), started through
+ * agent-device's Revyl plugin. Sessions bill the Revyl organization until they stop, so every one
+ * is bounded.
+ */
+export const RevylDeviceHostConfig = Schema.Struct({
+  kind: Schema.Literal("revyl"),
+  id: ConfiguredDeviceHostId,
+  label: TrimmedNonEmptyString,
+  /**
+   * Revyl API key, kept in the secret store, or the secret provider to read it from. When empty
+   * the server uses REVYL_API_KEY.
+   */
+  apiKey: SettingsSecretValue.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed("")),
+    Schema.annotateKey({ settingsSecret: true, title: "API key" }),
+  ),
+  maxSessions: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10 })).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(2)),
+  ),
+  /** A session the Device panel opened ends this long after it started. */
+  maxSessionMinutes: Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 120 })).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(30)),
+  ),
+  /** The app a new session installs; the Revyl plugin requires one per platform. */
+  iosAppUrl: Schema.optional(RevylAppUrl),
+  androidAppUrl: Schema.optional(RevylAppUrl),
+  /** Lists the organization's persistent Revyl Macs, which keep their disk when they stop. */
+  macs: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
+  /** A new Mac starts from this snapshot of the organization, by id or name, or clean when empty. */
+  macSnapshot: Schema.optional(TrimmedString.check(Schema.isMaxLength(128))),
+  /** A running Mac nobody watches or types into stops, saving its disk, after this long. */
+  macIdleMinutes: Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 240 })).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(15)),
+  ),
+  /** Lists the organization's Revyl web apps, each opening in a cloud browser. */
+  webApps: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
+});
+export type RevylDeviceHostConfig = typeof RevylDeviceHostConfig.Type;
+
+export type DeviceHostConfig =
+  | SshDeviceHostConfig
+  | EasDeviceHostConfig
+  | SimlockDeviceHostConfig
+  | RevylDeviceHostConfig;
 
 const uniqueHostIds = Schema.makeFilter(
   (hosts: ReadonlyArray<{ readonly id: string }>) =>
@@ -116,6 +165,9 @@ export const EasDeviceHostConfigs = Schema.Array(EasDeviceHostConfig).check(uniq
 
 /** Kept apart from the other host lists for the same reason as Expo hosts. */
 export const SimlockDeviceHostConfigs = Schema.Array(SimlockDeviceHostConfig).check(uniqueHostIds);
+
+/** Kept apart from the other host lists for the same reason as EAS hosts. */
+export const RevylDeviceHostConfigs = Schema.Array(RevylDeviceHostConfig).check(uniqueHostIds);
 
 export const DeviceEasAccountInput = Schema.Struct({
   /** A saved Expo host whose stored token is checked when no new token is given. */
@@ -224,10 +276,15 @@ const SimlockDeviceHostSummary = Schema.Struct({
   ...deviceHostSummaryFields,
   kind: Schema.Literal("simlock"),
 });
+const RevylDeviceHostSummary = Schema.Struct({
+  ...deviceHostSummaryFields,
+  kind: Schema.Literal("revyl"),
+});
 export const DeviceHostSummary = Schema.Union([
   MachineDeviceHostSummary,
   EasDeviceHostSummary,
   SimlockDeviceHostSummary,
+  RevylDeviceHostSummary,
 ]);
 export type DeviceHostSummary = typeof DeviceHostSummary.Type;
 
@@ -245,6 +302,7 @@ export const DeviceSession = Schema.Struct({
   threadId: ThreadId,
   hostId: DeviceHostId,
   deviceId: DeviceId,
+  openedAs: Schema.optionalKey(DeviceId),
   platform: DevicePlatform,
   openedAt: Schema.String,
 });
@@ -268,6 +326,8 @@ const deviceServiceStateFields = {
   supportsEasHosts: Schema.optional(Schema.Boolean),
   /** Servers from before Simlock hosts ignore `simlockDeviceHosts`. */
   supportsSimlockHosts: Schema.optional(Schema.Boolean),
+  /** Servers from before Revyl hosts ignore `revylDeviceHosts`. */
+  supportsRevylHosts: Schema.optional(Schema.Boolean),
   hostStatus: DeviceHostStatus,
   hostStatusDetail: Schema.optional(Schema.String),
   hostStatuses: DeviceHostStatuses,
@@ -292,6 +352,7 @@ const DeviceServiceStateWire = Schema.Struct({
   hosts: Schema.Array(MachineDeviceHostSummary),
   easHosts: Schema.optional(Schema.Array(EasDeviceHostSummary)),
   simlockHosts: Schema.optional(Schema.Array(SimlockDeviceHostSummary)),
+  revylHosts: Schema.optional(Schema.Array(RevylDeviceHostSummary)),
 });
 const DeviceServiceStateDecoded = Schema.Struct({
   ...deviceServiceStateFields,
@@ -305,9 +366,14 @@ export const DeviceServiceState = DeviceServiceStateWire.pipe(
       typeof DeviceServiceStateDecoded.Type,
       typeof DeviceServiceStateWire.Type
     >({
-      decode: ({ easHosts, simlockHosts, ...state }) => ({
+      decode: ({ easHosts, simlockHosts, revylHosts, ...state }) => ({
         ...state,
-        hosts: [...state.hosts, ...(easHosts ?? []), ...(simlockHosts ?? [])],
+        hosts: [
+          ...state.hosts,
+          ...(easHosts ?? []),
+          ...(simlockHosts ?? []),
+          ...(revylHosts ?? []),
+        ],
       }),
       encode: (state) => ({
         ...state,
@@ -320,6 +386,9 @@ export const DeviceServiceState = DeviceServiceStateWire.pipe(
         ),
         simlockHosts: state.hosts.filter(
           (host): host is typeof SimlockDeviceHostSummary.Type => host.kind === "simlock",
+        ),
+        revylHosts: state.hosts.filter(
+          (host): host is typeof RevylDeviceHostSummary.Type => host.kind === "revyl",
         ),
       }),
     }),
@@ -648,7 +717,7 @@ export const DeviceToolOpenInput = Schema.Struct({
     }),
   ),
   platform: Schema.optional(
-    DevicePlatform.annotate({
+    MobileDevicePlatform.annotate({
       description: "Needed with no `deviceId` when both platforms exist.",
     }),
   ),
@@ -660,11 +729,14 @@ export type DeviceToolOpenInput = typeof DeviceToolOpenInput.Type;
 
 export const DeviceToolOpenResult = Schema.Struct({
   device: DeviceSummary,
-  agentDevice: Schema.Struct({
-    command: Schema.String,
-    targetArgs: Schema.Array(Schema.String),
-    session: Schema.String,
-  }),
+  /** Absent for a Mac or web browser, which `device_input` drives instead. */
+  agentDevice: Schema.optional(
+    Schema.Struct({
+      command: Schema.String,
+      targetArgs: Schema.Array(Schema.String),
+      session: Schema.String,
+    }),
+  ),
   quickStart: Schema.String,
 });
 export type DeviceToolOpenResult = typeof DeviceToolOpenResult.Type;
@@ -689,6 +761,51 @@ export const DeviceToolScreenshotResult = Schema.Struct({
   }),
 });
 export type DeviceToolScreenshotResult = typeof DeviceToolScreenshotResult.Type;
+
+const ScreenCoordinate = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8192 }));
+
+/** One input to a Mac or web browser screen, in the pixels of its `device_screenshot`. */
+export const DeviceScreenAction = Schema.Struct({
+  action: Schema.Literals([
+    "click",
+    "double_click",
+    "right_click",
+    "drag",
+    "scroll",
+    "type",
+    "key",
+    "navigate",
+  ]).annotate({
+    description:
+      "click, double_click, right_click: x,y or target. drag: x,y to toX,toY. scroll: x,y, direction. type: text. key: keys. navigate (web): url.",
+  }),
+  x: Schema.optional(ScreenCoordinate),
+  y: Schema.optional(ScreenCoordinate),
+  target: Schema.optional(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000)).annotate({
+      description: "Instead of x,y: what to click, as seen, such as 'the Search field'.",
+    }),
+  ),
+  toX: Schema.optional(ScreenCoordinate),
+  toY: Schema.optional(ScreenCoordinate),
+  direction: Schema.optional(Schema.Literals(["up", "down", "left", "right"])),
+  amount: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 }))),
+  text: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
+  keys: Schema.optional(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)).annotate({
+      description:
+        "A key or chord: enter, escape, tab, backspace, up, cmd+c, shift+tab. A web app takes only those and cmd+a/c/v.",
+    }),
+  ),
+  url: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8192))),
+});
+export type DeviceScreenAction = typeof DeviceScreenAction.Type;
+
+export const DeviceToolInputInput = Schema.Struct({
+  ...DeviceToolTargetInput.fields,
+  ...DeviceScreenAction.fields,
+});
+export type DeviceToolInputInput = typeof DeviceToolInputInput.Type;
 
 export const DeviceToolCloseInput = Schema.Struct({
   deviceId: Schema.optional(

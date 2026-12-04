@@ -64,14 +64,16 @@ export function DeviceControlsRail(props: {
       className="pointer-events-none absolute inset-y-0 right-0 z-10 flex w-14 flex-col items-center gap-2 overflow-y-auto [justify-content:safe_center] py-3 pr-2 [scrollbar-width:none]"
     >
       <div className="pointer-events-auto flex shrink-0 flex-col items-center gap-1 overflow-y-auto rounded-full border border-border/50 bg-background/80 p-2 shadow-sm [scrollbar-width:none]">
-        <RailButton
-          tooltipSide={popupSide}
-          label={gt("Home", { $context: "device home button" })}
-          disabled={inputDisabled}
-          onClick={() => handle?.pressButton("home")}
-        >
-          <Home />
-        </RailButton>
+        {props.platform === "macos" || props.platform === "web" ? null : (
+          <RailButton
+            tooltipSide={popupSide}
+            label={gt("Home", { $context: "device home button" })}
+            disabled={inputDisabled}
+            onClick={() => handle?.pressButton("home")}
+          >
+            <Home />
+          </RailButton>
+        )}
         {props.platform === "android" ? (
           <>
             <RailButton
@@ -119,9 +121,20 @@ export function DeviceControlsRail(props: {
                   </MenuItem>
                 </MenuPopup>
               </Menu>
+            ) : props.hostKind === "revyl" ? (
+              <RailButton
+                tooltipSide={popupSide}
+                label={gt("Rotate device")}
+                disabled={inputDisabled}
+                onClick={() => handle?.rotate()}
+              >
+                <RotateCcw />
+              </RailButton>
             ) : null}
           </>
-        ) : props.hostKind === "simlock" ? null : (
+        ) : props.hostKind === "simlock" ||
+          props.platform === "macos" ||
+          props.platform === "web" ? null : (
           <RailButton
             tooltipSide={popupSide}
             label={gt("Rotate device")}
@@ -238,7 +251,9 @@ export function DeviceControlsRail(props: {
               <Power />
               {props.hostKind === "simlock"
                 ? gt("Return device to the pool")
-                : gt("Power off device")}
+                : props.hostKind === "revyl"
+                  ? gt("End Revyl session")
+                  : gt("Power off device")}
             </MenuItem>
           </MenuPopup>
         </Menu>

@@ -489,6 +489,7 @@ describe("shared device stream readiness and recovery", () => {
     expect(events.onInputConnected).toHaveBeenLastCalledWith(true, undefined);
     client.sendTouch("begin", 0.25, 0.5);
     client.pressButton("back");
+    client.rotate();
     const sent = input.send.mock.calls.map(([payload]) => {
       const bytes = payload as Uint8Array;
       return [bytes[0], JSON.parse(new TextDecoder().decode(bytes.subarray(1)))];
@@ -496,6 +497,7 @@ describe("shared device stream readiness and recovery", () => {
     expect(sent).toEqual([
       [0x03, { type: "begin", x: 0.25, y: 0.5 }],
       [0x04, { button: "back" }],
+      [0x07, { orientation: "landscape_left" }],
     ]);
     client.stop();
   });
@@ -547,6 +549,23 @@ describe("shared device stream readiness and recovery", () => {
     expect(events.onStatus).toHaveBeenLastCalledWith("connecting", undefined);
     await vi.advanceTimersByTimeAsync(15_000);
     expect(events.onStatus).toHaveBeenLastCalledWith("error", expect.any(String));
+  });
+
+  it("stops retrying a device the hub no longer has open and says to open it again", async () => {
+    const { client, events, fetch } = recoveryFixture("ios", false, true);
+    fetch.mockImplementation((url: string) =>
+      Promise.resolve(
+        url.includes("stream.avcc") ? new Response(null, { status: 404 }) : new Response("prime"),
+      ),
+    );
+    client.start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fetch.mock.calls.filter(([url]) => url.includes("stream.avcc"))).toHaveLength(3);
+    expect(events.onStatus).toHaveBeenLastCalledWith(
+      "error",
+      expect.stringContaining("no longer open"),
+    );
+    client.stop();
   });
 
   it("does not repaint a delayed JPEG seed over newer decoded video", async () => {

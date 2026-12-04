@@ -1,4 +1,5 @@
 import type {
+  DeviceActionUnavailableError,
   DeviceBootError,
   DeviceHostId,
   DeviceHostUnavailableError,
@@ -6,11 +7,13 @@ import type {
   DeviceOperationError,
   DevicePlatform,
   DevicePlatformAvailability,
+  DeviceScreenAction,
   DeviceSummary,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import type { HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { NodeRuntimeUnavailableError } from "@t3tools/shared/nodeRuntime";
 
 export class DeviceHostError extends Schema.TaggedError<DeviceHostError>()("DeviceHostError", {
@@ -132,6 +135,11 @@ export interface DeviceOperations {
     readonly platform: DevicePlatform;
   }) => Effect.Effect<void, DeviceOperationError>;
   readonly screenshot: (device: HostDevice) => Effect.Effect<Uint8Array, DeviceOperationError>;
+  /** Clicks, types, or presses keys on a desktop screen agent-device cannot drive. */
+  readonly act?: (
+    device: HostDevice,
+    action: DeviceScreenAction,
+  ) => Effect.Effect<void, DeviceOperationError | DeviceActionUnavailableError>;
   /**
    * For hosts that run one agent-device daemon per device instead of one per
    * host. `agentDeviceId` is the id agent-device selects the device by, when
@@ -180,6 +188,15 @@ export interface DeviceHostReady {
     hubPath: string,
     search: URLSearchParams,
   ) => Effect.Effect<HubUpstream | null>;
+  /**
+   * Answers every proxied hub request itself, for hosts whose devices speak no hub protocol and
+   * are translated to serve-sim's. Requests reach it authorized, without the auth ticket or host id.
+   */
+  readonly serve?: (
+    request: HttpServerRequest.HttpServerRequest,
+    hubPath: string,
+    search: URLSearchParams,
+  ) => Effect.Effect<HttpServerResponse.HttpServerResponse>;
 }
 
 export interface DeviceHostAgentReady extends DeviceHostReady {
