@@ -46,6 +46,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import { AGENT_DEVICE_VERSION } from "./DeviceToolchain.ts";
+import * as RevylOAuth from "./RevylOAuth.ts";
 import type { AgentDeviceCli } from "./SimlockDeviceHost.ts";
 
 const REVYL_API = "https://backend.revyl.ai";
@@ -244,7 +245,8 @@ interface Mac {
   /** The computer's id, which stays the same across starts and is the device id T3 lists. */
   readonly computerId: string;
   readonly platform: "macos";
-  readonly apiKey: string;
+  /** The API key it opened with, or null when it opened signed in with Revyl. */
+  readonly credential: string | null;
   readonly screen: PanelScreen;
   /** Read after each start: a start opens a new run session with a new stream. */
   readonly whepUrl: string;
@@ -692,9 +694,19 @@ const decodeSegment = (segment: string) => {
 };
 const RUN_ID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
+/** REVYL_API_URL, or Revyl's API, when it is a bare https origin; otherwise null. */
+export const revylApiOrigin = (environment: Readonly<Record<string, string | undefined>>) => {
+  const configured = environment.REVYL_API_URL?.trim() || REVYL_API;
+  const parsed = URL.canParse(configured) ? new URL(configured) : null;
+  return parsed?.protocol === "https:" && parsed.href === `${parsed.origin}/`
+    ? parsed.origin
+    : null;
+};
+
 export const make = Effect.fn("RevylDeviceHost.make")(function* (
   config: RevylDeviceHostConfig,
   agentDeviceCli: AgentDeviceCli,
+  accounts: RevylOAuth.RevylAccounts,
 ) {
   const http = yield* HttpClient.HttpClient;
   const fs = yield* FileSystem.FileSystem;
@@ -719,12 +731,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
   const maxAge = yield* FiberMap.make<string>();
   let ready: DeviceHost.DeviceHostReady | null = null;
   let cli: { readonly nodePath: string; readonly entryPath: string } | null = null;
-  const configuredApi = environment.REVYL_API_URL?.trim() || REVYL_API;
-  const parsedApi = URL.canParse(configuredApi) ? new URL(configuredApi) : null;
-  const apiOrigin =
-    parsedApi?.protocol === "https:" && parsedApi.href === `${parsedApi.origin}/`
-      ? parsedApi.origin
-      : null;
+  const apiOrigin = revylApiOrigin(environment);
   const appUrls: Readonly<Record<MobileDevicePlatform, string | undefined>> = {
     ios: config.iosAppUrl,
     android: config.androidAppUrl,
@@ -758,18 +765,79 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
       .execute(request.pipe(HttpClientRequest.bearerToken(apiKey)))
       .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk), Effect.timeout(REQUEST_TIMEOUT));
 
+  const apiRequest = (method: "GET" | "POST", route: string, body?: unknown) =>
+    method === "GET"
+      ? HttpClientRequest.get(`${apiOrigin}${route}`)
+      : HttpClientRequest.post(`${apiOrigin}${route}`).pipe(
+          HttpClientRequest.bodyJsonUnsafe(body ?? {}),
+        );
+
   const revylJson = (apiKey: string, method: "GET" | "POST", route: string, body?: unknown) =>
-    revyl(
-      apiKey,
-      method === "GET"
-        ? HttpClientRequest.get(`${apiOrigin}${route}`)
-        : HttpClientRequest.post(`${apiOrigin}${route}`).pipe(
-            HttpClientRequest.bodyJsonUnsafe(body ?? {}),
-          ),
-    ).pipe(
+    revyl(apiKey, apiRequest(method, route, body)).pipe(
       Effect.flatMap((response) => response.json),
       Effect.scoped,
     );
+
+  const signedInToken = Effect.fnUntraced(function* (rejected?: string) {
+    const token = yield* accounts
+      .accessToken(config, apiOrigin ?? REVYL_API, rejected)
+      .pipe(Effect.mapError((error) => unavailable(error.reason, error)));
+    if (Option.isNone(token))
+      return yield* unavailable(
+        `Signed out of Revyl. Sign in with Revyl for ${config.label} again, or close this Mac.`,
+      );
+    return token.value;
+  });
+
+  /**
+   * What Mac requests authenticate with: null while signed in with Revyl, whose token each request
+   * reads, otherwise the API key. A Mac never falls back from the sign-in to the key.
+   */
+  const macCredential = Effect.gen(function* () {
+    if (apiOrigin === null)
+      return yield* unavailable(`REVYL_API_URL must be an https origin, such as ${REVYL_API}.`);
+    const signedIn = yield* accounts
+      .accessToken(config, apiOrigin)
+      .pipe(Effect.mapError((error) => unavailable(error.reason, error)));
+    return Option.isSome(signedIn) ? null : yield* currentApiKey;
+  });
+
+  /**
+   * Sends a Mac request with its credential. Signed in, a 401 refreshes the token and retries once,
+   * and a 403 fails with Revyl's reason instead of trying the API key.
+   */
+  const macSend = Effect.fn("RevylDeviceHost.macSend")(function* (
+    credential: string | null,
+    request: HttpClientRequest.HttpClientRequest,
+    timeout: Duration.Input = REQUEST_TIMEOUT,
+  ) {
+    const send = (bearer: string) =>
+      http
+        .execute(request.pipe(HttpClientRequest.bearerToken(bearer)))
+        .pipe(Effect.timeout(timeout));
+    if (credential !== null) return yield* send(credential);
+    const token = yield* signedInToken();
+    let response = yield* send(token);
+    if (response.status === 401) response = yield* send(yield* signedInToken(token));
+    if (response.status === 403)
+      return yield* unavailable(RevylOAuth.refusalReason(yield* response.text));
+    return response;
+  });
+
+  const macJson = (
+    credential: string | null,
+    method: "GET" | "POST",
+    route: string,
+    body?: unknown,
+  ) =>
+    macSend(credential, apiRequest(method, route, body)).pipe(
+      Effect.flatMap(HttpClientResponse.filterStatusOk),
+      Effect.flatMap((response) => response.json),
+      Effect.scoped,
+    );
+
+  const isUnavailable = Schema.is(DeviceHostUnavailableError);
+  const isOperationError = Schema.is(DeviceOperationError);
 
   const proxyRoute = (lease: Pick<Lease, "runId">, action: string) =>
     `/api/v1/execution/device-proxy/${encodeURIComponent(lease.runId)}/${action}`;
@@ -804,28 +872,31 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
   const computerRoute = (computerId: string, action = "") =>
     `/api/v1/computer-runs/${encodeURIComponent(computerId)}${action}`;
 
-  const readComputer = (apiKey: string, computerId: string) =>
-    revylJson(apiKey, "GET", computerRoute(computerId)).pipe(
+  const readComputer = (credential: string | null, computerId: string) =>
+    macJson(credential, "GET", computerRoute(computerId)).pipe(
       Effect.flatMap(decodeComputer),
       Effect.map(({ persistent }) => persistent ?? null),
     );
 
-  /** The organization's persistent Macs, or null when Revyl did not list them. */
-  const listMacs = currentApiKey.pipe(
-    Effect.flatMap((apiKey) =>
-      revylJson(apiKey, "GET", "/api/v1/computer-runs/persistent?limit=50"),
+  /** The organization's persistent Macs, or null with why when Revyl did not list them. */
+  const listMacs = macCredential.pipe(
+    Effect.flatMap((credential) =>
+      macJson(credential, "GET", "/api/v1/computer-runs/persistent?limit=50"),
     ),
     Effect.flatMap(decodePersistentComputers),
-    Effect.map(({ computers }) => computers),
-    Effect.tapError((cause) => Effect.logDebug("Revyl did not list persistent Macs", { cause })),
-    Effect.orElseSucceed(() => null),
+    Effect.map(({ computers }) => ({ computers, detail: undefined })),
+    Effect.catch((cause) =>
+      Effect.logDebug("Revyl did not list persistent Macs", { cause }).pipe(
+        Effect.as({ computers: null, detail: isUnavailable(cause) ? cause.reason : undefined }),
+      ),
+    ),
   );
 
   const createMac = Effect.fn("RevylDeviceHost.createMac")(function* (
-    apiKey: string,
+    credential: string | null,
     computerId: string,
   ) {
-    yield* revylJson(apiKey, "POST", "/api/v1/computer-runs", {
+    yield* macJson(credential, "POST", "/api/v1/computer-runs", {
       computer_session_id: computerId,
       os: "macos",
       persistent: true,
@@ -840,33 +911,34 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
    * whether this call started it.
    */
   const startMac = Effect.fn("RevylDeviceHost.startMac")(function* (
-    apiKey: string,
+    credential: string | null,
     computerId: string,
     onStartSent: Effect.Effect<void>,
   ) {
-    const before = yield* readComputer(apiKey, computerId).pipe(Effect.orElseSucceed(() => null));
+    const before = yield* readComputer(credential, computerId).pipe(
+      Effect.catchIf(
+        (error) => !isUnavailable(error),
+        () => Effect.succeed(null),
+      ),
+    );
     if (before?.state === "starting" || before?.state === "running") return false;
     for (let attempt = 1; ; attempt++) {
       yield* onStartSent;
-      const answer = yield* http
-        .execute(
-          HttpClientRequest.post(`${apiOrigin}${computerRoute(computerId, "/start")}`).pipe(
-            HttpClientRequest.bearerToken(apiKey),
-          ),
-        )
-        .pipe(
-          Effect.flatMap((response) =>
-            response.text.pipe(Effect.map((text) => ({ status: response.status, text }))),
-          ),
-          Effect.scoped,
-          Effect.timeout(REQUEST_TIMEOUT),
-        );
+      const answer = yield* macSend(
+        credential,
+        HttpClientRequest.post(`${apiOrigin}${computerRoute(computerId, "/start")}`),
+      ).pipe(
+        Effect.flatMap((response) =>
+          response.text.pipe(Effect.map((text) => ({ status: response.status, text }))),
+        ),
+        Effect.scoped,
+      );
       if (answer.status < 300) return true;
       const detail = Option.match(decodeApiError(answer.text), {
         onNone: () => `status ${answer.status}`,
         onSome: (error) => error.detail,
       });
-      const current = yield* readComputer(apiKey, computerId).pipe(
+      const current = yield* readComputer(credential, computerId).pipe(
         Effect.orElseSucceed(() => null),
       );
       if (current?.state === "starting" || current?.state === "running") return false;
@@ -882,17 +954,17 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
 
   /** Waits for the Mac to run, then reads its current run's stream; the URL is never logged. */
   const attachMac = Effect.fn("RevylDeviceHost.attachMac")(function* (
-    apiKey: string,
+    credential: string | null,
     computerId: string,
   ) {
     const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(MAC_START_TIMEOUT);
     // A restarted Mac reports running while it still names its last run, whose session has ended,
     // so each poll reads the computer again and takes only a live session's stream.
     const readFeed = Effect.gen(function* () {
-      const computer = yield* readComputer(apiKey, computerId);
+      const computer = yield* readComputer(credential, computerId);
       if (computer?.state !== "running" || !computer.run_session_id) return null;
-      const feed = yield* revylJson(
-        apiKey,
+      const feed = yield* macJson(
+        credential,
         "GET",
         `/api/v1/execution/device-sessions/${encodeURIComponent(computer.run_session_id)}?include_computers=true`,
       ).pipe(Effect.flatMap(decodeScreenFeed));
@@ -901,27 +973,35 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
     });
     const feed = yield* Effect.gen(function* () {
       while ((yield* Clock.currentTimeMillis) < deadline) {
-        const feed = yield* readFeed.pipe(Effect.orElseSucceed(() => null));
+        const feed = yield* readFeed.pipe(
+          Effect.catchIf(
+            (error) => !isUnavailable(error),
+            () => Effect.succeed(null),
+          ),
+        );
         if (feed !== null) return feed;
         yield* Effect.sleep(MAC_POLL);
       }
       return yield* unavailable("The Revyl Mac did not start in time.");
     });
-    const iceServers = yield* revylJson(
-      apiKey,
+    const iceServers = yield* macJson(
+      credential,
       "GET",
       "/api/v1/execution/streaming/viewer-ice-servers",
     ).pipe(
       Effect.flatMap(decodeViewerIceServers),
       Effect.map(({ ice_servers }) => ice_servers),
-      Effect.orElseSucceed(() => []),
+      Effect.catchIf(
+        (error) => !isUnavailable(error),
+        () => Effect.succeed([]),
+      ),
     );
     const width = feed.screen_width ?? 1280;
     const height = feed.screen_height ?? 800;
     const mac: Mac = {
       computerId,
       platform: "macos",
-      apiKey,
+      credential,
       screen: { width, height, orientation: width > height ? "landscape_left" : "portrait" },
       whepUrl: feed.whep_url,
       iceServers,
@@ -932,8 +1012,12 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
   });
 
   /** Stops a Mac, which saves its disk; a stop that fails leaves the run to its lifetime limit. */
-  const stopMac = (apiKey: string, computerId: string) =>
-    revyl(apiKey, HttpClientRequest.post(`${apiOrigin}${computerRoute(computerId, "/stop")}`)).pipe(
+  const stopMac = (credential: string | null, computerId: string) =>
+    macSend(
+      credential,
+      HttpClientRequest.post(`${apiOrigin}${computerRoute(computerId, "/stop")}`),
+    ).pipe(
+      Effect.flatMap(HttpClientResponse.filterStatusOk),
       Effect.scoped,
       Effect.andThen(Effect.logInfo("Stopped a Revyl Mac", { computerId })),
       Effect.tapError((cause) =>
@@ -946,15 +1030,27 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
     Effect.suspend(() => {
       macs.delete(mac.computerId);
       return macsStartedHere.delete(mac.computerId)
-        ? stopMac(mac.apiKey, mac.computerId)
+        ? stopMac(mac.credential, mac.computerId)
         : Effect.void;
     });
 
   const macIdleKey = (computerId: string) => `mac:${computerId}`;
 
+  yield* accounts.onSignOut(
+    hostId,
+    Effect.suspend(() =>
+      Effect.forEach(
+        [...macs.values()].filter((mac) => mac.credential === null),
+        (mac) =>
+          FiberMap.remove(maxAge, macIdleKey(mac.computerId)).pipe(Effect.andThen(releaseMac(mac))),
+        { discard: true },
+      ),
+    ),
+  );
+
   const openMac = Effect.fn("RevylDeviceHost.openMac")(
     function* (device: DeviceHost.HostDevice) {
-      const apiKey = yield* currentApiKey;
+      const credential = yield* macCredential;
       const stopsAtOpen = stops;
       const creating = device.id === MAC_CATALOG_ID;
       const computerId = creating
@@ -969,11 +1065,11 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
       return yield* Effect.gen(function* () {
         if (creating) {
           yield* markStarted;
-          yield* createMac(apiKey, computerId);
+          yield* createMac(credential, computerId);
         } else {
-          startedHere = yield* startMac(apiKey, computerId, markStarted);
+          startedHere = yield* startMac(credential, computerId, markStarted);
         }
-        const mac = yield* attachMac(apiKey, computerId);
+        const mac = yield* attachMac(credential, computerId);
         if (stops !== stopsAtOpen)
           return yield* unavailable("Device support stopped while the Mac was opening.");
         macs.set(computerId, mac);
@@ -998,7 +1094,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
             if (exit._tag === "Success" || !startedHere) return Effect.void;
             macs.delete(computerId);
             macsStartedHere.delete(computerId);
-            return stopMac(apiKey, computerId);
+            return stopMac(credential, computerId);
           }),
         ),
       );
@@ -1011,7 +1107,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
   );
 
   const macScreenshot = (mac: Mac) =>
-    revylJson(mac.apiKey, "GET", computerRoute(mac.computerId, "/screen/screenshot")).pipe(
+    macJson(mac.credential, "GET", computerRoute(mac.computerId, "/screen/screenshot")).pipe(
       Effect.flatMap(decodeScreenshot),
       Effect.map(({ png }) => new Uint8Array(Buffer.from(png, "base64"))),
     );
@@ -1024,42 +1120,41 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
     );
 
   /** An agent's input, failing with what Revyl said when it refuses one. */
-  const agentAct = (apiKey: string, route: string, body: unknown) =>
-    http
-      .execute(
-        HttpClientRequest.post(`${apiOrigin}${route}`).pipe(
-          HttpClientRequest.bodyJsonUnsafe(body),
-          HttpClientRequest.bearerToken(apiKey),
-        ),
-      )
-      .pipe(
-        Effect.flatMap((response) =>
-          response.status >= 200 && response.status < 300
-            ? Effect.void
-            : response.text.pipe(
-                Effect.orElseSucceed(() => ""),
-                Effect.flatMap((text) =>
-                  Effect.fail(
-                    new DeviceOperationError({
-                      operation: "input",
-                      reason: "command_failed",
-                      cause: `Revyl answered ${response.status}${text ? `: ${truncate(text, 300)}` : ""}`,
-                    }),
-                  ),
+  const agentAct = <E>(
+    sent: Effect.Effect<HttpClientResponse.HttpClientResponse, E, Scope.Scope>,
+  ) =>
+    sent.pipe(
+      Effect.flatMap((response) =>
+        response.status >= 200 && response.status < 300
+          ? Effect.void
+          : response.text.pipe(
+              Effect.orElseSucceed(() => ""),
+              Effect.flatMap((text) =>
+                Effect.fail(
+                  new DeviceOperationError({
+                    operation: "input",
+                    reason: "command_failed",
+                    cause: `Revyl answered ${response.status}${text ? `: ${truncate(text, 300)}` : ""}`,
+                  }),
                 ),
               ),
-        ),
-        Effect.timeout(AGENT_ACTION_TIMEOUT),
-        Effect.scoped,
-        Effect.mapError((cause) =>
-          cause._tag === "DeviceOperationError"
-            ? cause
-            : new DeviceOperationError({ operation: "input", reason: "request_failed", cause }),
-        ),
-      );
+            ),
+      ),
+      Effect.timeout(AGENT_ACTION_TIMEOUT),
+      Effect.scoped,
+      Effect.mapError((cause) =>
+        isOperationError(cause)
+          ? cause
+          : new DeviceOperationError({
+              operation: "input",
+              reason: isUnavailable(cause) ? "command_failed" : "request_failed",
+              cause: isUnavailable(cause) ? cause.reason : cause,
+            }),
+      ),
+    );
 
   const macAct = (mac: Mac, action: MacScreenAction) =>
-    revylJson(mac.apiKey, "POST", computerRoute(mac.computerId, "/screen/actions"), {
+    macJson(mac.credential, "POST", computerRoute(mac.computerId, "/screen/actions"), {
       action,
       screenshot: false,
     });
@@ -1429,7 +1524,9 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
 
   const devices: DeviceHost.DeviceOperations = {
     list: Effect.gen(function* () {
-      const listedMacs = config.macs ? yield* listMacs : [];
+      const { computers: listedMacs, detail } = config.macs
+        ? yield* listMacs
+        : { computers: [], detail: undefined };
       const webApps = config.webApps ? yield* listWebApps : [];
       const incompletePlatforms = [
         ...(listedMacs === null ? ["macos" as const] : []),
@@ -1473,7 +1570,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
             };
           }),
         ],
-        detail: undefined,
+        detail,
         ...(incompletePlatforms.length > 0 ? { incompletePlatforms } : {}),
       };
     }),
@@ -1514,8 +1611,8 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
         return yield* releaseMac(mac);
       }
       if (device.platform === "macos")
-        return yield* currentApiKey.pipe(
-          Effect.flatMap((apiKey) => stopMac(apiKey, device.id)),
+        return yield* macCredential.pipe(
+          Effect.flatMap((credential) => stopMac(credential, device.id)),
           Effect.ignore,
         );
       const lease = leases.get(device.id);
@@ -1550,12 +1647,24 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
         });
       if (mac) {
         yield* touchMac(mac);
-        return yield* agentAct(mac.apiKey, computerRoute(mac.computerId, "/screen/actions"), {
-          action: request.body,
-          screenshot: false,
-        });
+        return yield* agentAct(
+          macSend(
+            mac.credential,
+            apiRequest("POST", computerRoute(mac.computerId, "/screen/actions"), {
+              action: request.body,
+              screenshot: false,
+            }),
+            AGENT_ACTION_TIMEOUT,
+          ),
+        );
       }
-      return yield* agentAct(web!.apiKey, proxyRoute(web!, request.action), request.body);
+      return yield* agentAct(
+        http.execute(
+          apiRequest("POST", proxyRoute(web!, request.action), request.body).pipe(
+            HttpClientRequest.bearerToken(web!.apiKey),
+          ),
+        ),
+      );
     }),
     agentEndpoint: (deviceId) =>
       macs.has(deviceId) || webs.has(deviceId)
@@ -1775,7 +1884,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
       /** The text an action types, or null for one that types nothing. */
       readonly typed: (action: A) => string | null;
       readonly type: (text: string) => A;
-      readonly send: (action: A) => ReturnType<typeof revylJson>;
+      readonly send: (action: A) => ReturnType<typeof macJson>;
       readonly onInput?: (at: number) => void;
     },
   ) {
@@ -1896,27 +2005,28 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
         { status: 409 },
       );
     if (mac) mac.activeAt = yield* Clock.currentTimeMillis;
-    const answer =
-      hubPath === SCREENSHOT_PATH
-        ? (mac ? macScreenshot(mac) : web ? proxyScreenshot(web) : screenshotOf(lease!)).pipe(
-            Effect.map((png) =>
-              HttpServerResponse.uint8Array(png, {
-                contentType: "image/png",
-                headers: { "cache-control": "no-store, no-transform" },
-              }),
-            ),
-          )
-        : webrtc?.[2] === "offer"
-          ? offer(target, request)
-          : webrtc?.[2] === "close"
-            ? closeView(target, request)
-            : hubPath === INPUT_PATH
-              ? mac
-                ? macInput(mac, request)
-                : web
-                  ? webInput(web, request)
-                  : input(lease!, request)
-              : Effect.succeed(notFound);
+    const answer = Effect.gen(function* () {
+      if (hubPath === SCREENSHOT_PATH)
+        return HttpServerResponse.uint8Array(
+          mac
+            ? yield* macScreenshot(mac)
+            : web
+              ? yield* proxyScreenshot(web)
+              : yield* screenshotOf(lease!),
+          {
+            contentType: "image/png",
+            headers: { "cache-control": "no-store, no-transform" },
+          },
+        );
+      if (webrtc?.[2] === "offer") return yield* offer(target, request);
+      if (webrtc?.[2] === "close") return yield* closeView(target, request);
+      if (hubPath !== INPUT_PATH) return notFound;
+      return mac
+        ? yield* macInput(mac, request)
+        : web
+          ? yield* webInput(web, request)
+          : yield* input(lease!, request);
+    });
     return yield* answer.pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("Revyl device request failed", { hubPath, cause }).pipe(
@@ -1991,7 +2101,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
   yield* Effect.addFinalizer(() => stopAll);
 
   const platformAvailability = (platform: DevicePlatform) =>
-    currentApiKey.pipe(
+    (platform === "macos" ? macCredential : currentApiKey).pipe(
       Effect.map((): DevicePlatformAvailability =>
         (
           platform === "macos"

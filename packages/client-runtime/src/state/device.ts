@@ -56,6 +56,14 @@ export function createDeviceEnvironmentAtoms<R, E>(
       label: "environment-data:device:eas-account",
       tag: WS_METHODS.deviceEasAccount,
     }),
+    revylSignIn: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:device:revyl-sign-in",
+      tag: WS_METHODS.deviceRevylSignIn,
+    }),
+    revylSignOut: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:device:revyl-sign-out",
+      tag: WS_METHODS.deviceRevylSignOut,
+    }),
     list: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:device:list",
       tag: WS_METHODS.deviceList,

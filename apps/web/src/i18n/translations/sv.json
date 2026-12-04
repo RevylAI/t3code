@@ -13355,5 +13355,15 @@
   "e3d1a5914cf23c08": "Mac-ögonblicksbild",
   "67a5d0ad9ce29e74": "Ren Mac",
   "5f625a0892bec5cd": "En Mac behåller sin disk när den stoppas. Den stoppas när enheten stängs, eller efter vilominuterna utan att någon öppnar eller skriver i den, och startar igen när den öppnas.",
-  "97df44304fca8f42": "Enheten är inte längre öppen. Öppna den igen från enhetslistan."
+  "97df44304fca8f42": "Enheten är inte längre öppen. Öppna den igen från enhetslistan.",
+  "885a8b3714f09e46": "Inloggad som {account}",
+  "ceb9fbab695b8593": "Inloggad med Revyl",
+  "7f632dbed358d1d3": "Logga in med Revyl",
+  "a656dc69a38a3639": "Logga ut",
+  "99b10baacd359e1e": "Klient-ID för inloggning med Revyl",
+  "06b77f3c66438d3b": "Spara värden med ett klient-ID för att logga in.",
+  "547880c4244d6119": "Slutför inloggningen till Revyl i webbläsaren på serverns dator.",
+  "e2fa8ab80b979b14": "Revyl avslutade den här inloggningen. Logga in igen, eller logga ut för att använda API-nyckeln.",
+  "fdad26fb3905aad6": "När du är inloggad använder Revyl-Mac-datorer inloggningen i stället för API-nyckeln; telefoner fortsätter använda nyckeln.",
+  "396180efa14c1fe8": "Förhandsversion: Revyl registrerar inloggningsappar endast i staging. I produktion lämnar du klient-ID:t tomt så använder värden sin API-nyckel."
 }

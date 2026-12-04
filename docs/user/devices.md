@@ -110,6 +110,23 @@ are sent as shortcuts. Agents open a Mac with `device_open`, look at it with
 described target, double and right clicks, drags, scrolls, typing, and key
 chords.
 
+#### Sign in with Revyl (preview)
+
+Revyl registers sign-in apps on staging only for now, so this works only
+with `REVYL_API_URL` set to Revyl staging. On production, leave the client ID
+empty and the host uses its API key.
+
+Macs can use your own Revyl sign-in instead of the host's API key. Register a
+public OAuth app in Revyl with the redirect URI `http://127.0.0.1/callback`,
+put its client ID in the host's **Sign in with Revyl client ID**, save the
+host, and choose **Sign in with Revyl**. The browser opens on the computer
+running the environment's server, so finish signing in there. While signed in,
+Macs use the sign-in and phones keep using the API key. When Revyl ends the
+sign-in, Macs stop working until you sign in again or sign out to return to
+the key. The sign-in grants Revyl's `workspace` scope, the same access as a
+partner connection, acting as you. When Revyl refuses a Mac request, the panel
+shows Revyl's reason.
+
 ### Revyl web apps
 
 Turn on **Offer Revyl web apps** for a host to list your organization's Revyl

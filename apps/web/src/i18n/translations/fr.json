@@ -13348,5 +13348,15 @@
   "e3d1a5914cf23c08": "Instantané du Mac",
   "67a5d0ad9ce29e74": "Mac vierge",
   "5f625a0892bec5cd": "Un Mac conserve son disque lorsqu'il s'arrête. Il s'arrête quand son appareil est fermé, ou après les minutes d'inactivité sans que personne ne l'ouvre ni n'y tape, et redémarre à l'ouverture.",
-  "97df44304fca8f42": "Cet appareil n’est plus ouvert. Rouvrez-le depuis la liste des appareils."
+  "97df44304fca8f42": "Cet appareil n’est plus ouvert. Rouvrez-le depuis la liste des appareils.",
+  "885a8b3714f09e46": "Connecté en tant que {account}",
+  "ceb9fbab695b8593": "Connecté avec Revyl",
+  "7f632dbed358d1d3": "Se connecter avec Revyl",
+  "a656dc69a38a3639": "Se déconnecter",
+  "99b10baacd359e1e": "ID client pour se connecter avec Revyl",
+  "06b77f3c66438d3b": "Enregistrez l’hôte avec un ID client pour vous connecter.",
+  "547880c4244d6119": "Terminez la connexion à Revyl dans le navigateur de l’ordinateur du serveur.",
+  "e2fa8ab80b979b14": "Revyl a mis fin à cette connexion. Reconnectez-vous, ou déconnectez-vous pour utiliser la clé d’API.",
+  "fdad26fb3905aad6": "Une fois connecté, les Mac Revyl utilisent la connexion au lieu de la clé d’API ; les téléphones continuent d’utiliser la clé.",
+  "396180efa14c1fe8": "Aperçu : Revyl n'enregistre les applications de connexion que sur staging. En production, laissez l'ID client vide et l'hôte utilise sa clé API."
 }

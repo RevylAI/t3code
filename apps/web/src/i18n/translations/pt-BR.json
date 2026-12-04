@@ -13348,5 +13348,15 @@
   "e3d1a5914cf23c08": "Snapshot do Mac",
   "67a5d0ad9ce29e74": "Mac limpo",
   "5f625a0892bec5cd": "Um Mac mantém o disco quando para. Ele para quando o dispositivo é fechado, ou após os minutos ociosos sem ninguém abri-lo ou digitar nele, e inicia novamente ao ser aberto.",
-  "97df44304fca8f42": "Este dispositivo não está mais aberto. Abra-o novamente na lista de dispositivos."
+  "97df44304fca8f42": "Este dispositivo não está mais aberto. Abra-o novamente na lista de dispositivos.",
+  "885a8b3714f09e46": "Conectado como {account}",
+  "ceb9fbab695b8593": "Conectado com a Revyl",
+  "7f632dbed358d1d3": "Entrar com a Revyl",
+  "a656dc69a38a3639": "Sair",
+  "99b10baacd359e1e": "ID do cliente para entrar com a Revyl",
+  "06b77f3c66438d3b": "Salve o host com um ID do cliente para entrar.",
+  "547880c4244d6119": "Conclua a entrada na Revyl no navegador do computador do servidor.",
+  "e2fa8ab80b979b14": "A Revyl encerrou esta sessão. Entre novamente ou saia para usar a chave de API.",
+  "fdad26fb3905aad6": "Com a sessão iniciada, os Macs da Revyl usam a sessão em vez da chave de API; os telefones continuam usando a chave.",
+  "396180efa14c1fe8": "Prévia: o Revyl registra apps de login apenas no staging. Em produção, deixe o ID do cliente vazio e o host usa a chave de API."
 }

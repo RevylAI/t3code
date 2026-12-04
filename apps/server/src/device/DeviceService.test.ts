@@ -35,6 +35,8 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as ServerConfig from "../config.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ExternalLauncher from "../process/externalLauncher.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceHost from "./DeviceHost.ts";
@@ -768,6 +770,12 @@ describe("device setup consent", () => {
   );
 });
 
+/** Revyl sign-in state no SSH or local test reaches. */
+const layerRevylOAuth = Layer.mergeAll(
+  Layer.mock(ServerSecretStore.ServerSecretStore)({}),
+  Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+);
+
 const layerSecretResolver = Layer.succeed(SecretResolver.SecretResolver, {
   label: (provider) => Effect.succeed(provider),
   read: (references) => Effect.succeed(references.map(() => undefined)),
@@ -820,6 +828,7 @@ it.effect.each([
   Effect.gen(function* () {
     const { host } = yield* fixture();
     const service = yield* DeviceService.make.pipe(
+      Effect.provide(layerRevylOAuth),
       Effect.provideService(DeviceHost.DeviceHost, host),
       Effect.provideService(ProcessRunner.ProcessRunner, {
         run: () => Effect.die("Testing SSH does not install local tools"),
@@ -1902,6 +1911,7 @@ it.effect("reconciles SSH host settings without publishing no-op changes", () =>
       stopAgent: Effect.void,
     };
     const service = yield* DeviceService.make.pipe(
+      Effect.provide(layerRevylOAuth),
       Effect.provideService(DeviceHost.DeviceHost, localHost),
       Effect.provideService(ServerSettings.ServerSettingsService, {
         ...settings,
@@ -2024,6 +2034,7 @@ it.effect.each(["exit", "missing"] as const)(
         stderrInvalidUtf8: false,
       };
       const service = yield* DeviceService.make.pipe(
+        Effect.provide(layerRevylOAuth),
         Effect.provideService(DeviceHost.DeviceHost, host),
         Effect.provideService(ProcessRunner.ProcessRunner, {
           run: ({ command, args }) =>

@@ -7,10 +7,18 @@
   "67cd441c3345c6eb": [
     "Pozwól panelowi Urządzenie otwierać chmurowe symulatory iOS i emulatory Androida z",
     " ",
-    { "t": "a", "i": 1, "c": "Revyl" },
+    {
+      "t": "a",
+      "i": 1,
+      "c": "Revyl"
+    },
     ", dodane w",
     " ",
-    { "t": "Link", "i": 2, "c": "Urządzeniach" },
+    {
+      "t": "Link",
+      "i": 2,
+      "c": "Urządzeniach"
+    },
     ". Sesje są rozliczane w Twojej organizacji Revyl. Wersja alfa, która może się zmienić lub przestać działać."
   ],
   "a9e2f81b0f3fd13f": "Nadaj hostowi nazwę, podaj adresy https aplikacji i limity w pokazanych zakresach.",
@@ -13348,5 +13356,15 @@
   "987dc6b9898eff50": "Uruchomienie przepływu pracy",
   "cc33fdbe7deb587e": "Najpierw wybierz uruchomienie",
   "e3588d60727537d6": "Nie udało się przenieść wiadomości z kolejki do schowka",
-  "4cc9772e657ae667": "Wiadomość nadal jest w kolejce."
+  "4cc9772e657ae667": "Wiadomość nadal jest w kolejce.",
+  "885a8b3714f09e46": "Zalogowano jako {account}",
+  "ceb9fbab695b8593": "Zalogowano przez Revyl",
+  "7f632dbed358d1d3": "Zaloguj się przez Revyl",
+  "a656dc69a38a3639": "Wyloguj się",
+  "99b10baacd359e1e": "Identyfikator klienta do logowania przez Revyl",
+  "06b77f3c66438d3b": "Zapisz hosta z identyfikatorem klienta, aby się zalogować.",
+  "547880c4244d6119": "Dokończ logowanie do Revyl w przeglądarce na komputerze serwera.",
+  "e2fa8ab80b979b14": "Revyl zakończył to logowanie. Zaloguj się ponownie lub wyloguj się, aby używać klucza API.",
+  "fdad26fb3905aad6": "Po zalogowaniu Maki Revyl używają logowania zamiast klucza API; telefony nadal używają klucza.",
+  "396180efa14c1fe8": "Wersja zapoznawcza: Revyl rejestruje aplikacje logowania tylko na środowisku staging. W środowisku produkcyjnym zostaw identyfikator klienta pusty, a host użyje swojego klucza API."
 }

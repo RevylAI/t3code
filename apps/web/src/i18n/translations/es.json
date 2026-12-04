@@ -13343,5 +13343,15 @@
   "e3d1a5914cf23c08": "Snapshot del Mac",
   "67a5d0ad9ce29e74": "Mac limpio",
   "5f625a0892bec5cd": "Un Mac conserva su disco cuando se detiene. Se detiene cuando se cierra su dispositivo, o tras los minutos de inactividad sin que nadie lo abra ni escriba en él, y vuelve a iniciarse al abrirlo.",
-  "97df44304fca8f42": "Este dispositivo ya no está abierto. Ábrelo de nuevo desde la lista de dispositivos."
+  "97df44304fca8f42": "Este dispositivo ya no está abierto. Ábrelo de nuevo desde la lista de dispositivos.",
+  "885a8b3714f09e46": "Sesión iniciada como {account}",
+  "ceb9fbab695b8593": "Sesión iniciada con Revyl",
+  "7f632dbed358d1d3": "Iniciar sesión con Revyl",
+  "a656dc69a38a3639": "Cerrar sesión",
+  "99b10baacd359e1e": "ID de cliente para iniciar sesión con Revyl",
+  "06b77f3c66438d3b": "Guarda el host con un ID de cliente para iniciar sesión.",
+  "547880c4244d6119": "Termina de iniciar sesión en Revyl en el navegador del equipo del servidor.",
+  "e2fa8ab80b979b14": "Revyl finalizó esta sesión. Vuelve a iniciar sesión o ciérrala para usar la clave de API.",
+  "fdad26fb3905aad6": "Con la sesión iniciada, los Macs de Revyl usan la sesión en lugar de la clave de API; los teléfonos siguen usando la clave.",
+  "396180efa14c1fe8": "Vista previa: Revyl registra aplicaciones de inicio de sesión solo en staging. En producción, deja vacío el ID de cliente y el host usa su clave de API."
 }

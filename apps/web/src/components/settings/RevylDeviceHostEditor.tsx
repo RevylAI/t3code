@@ -1,7 +1,12 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { useAtomValue } from "@effect/atom-react";
 import { useId, useState } from "react";
+import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import {
   isSecretReference,
+  type DeviceRevylAccount,
+  type DeviceRevylAccountInput,
   type EnvironmentId,
   type RevylDeviceHostConfig,
   type SettingsSecretValue,
@@ -9,6 +14,9 @@ import {
 import { T, useGT } from "gt-react";
 import { XIcon } from "lucide-react";
 
+import { m } from "~/i18n/messages";
+import { deviceEnvironment, deviceRevylAccountCheck } from "../../state/device";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -34,6 +42,99 @@ function withAppUrl(
   const next = { ...host };
   delete next[field];
   return next;
+}
+
+const failureMessage = (cause: Cause.Cause<unknown>) => {
+  const error = Cause.squash(cause);
+  return error instanceof Error ? (thrownErrorMessage(error, m) ?? error.message) : String(error);
+};
+
+/** Sign in with Revyl for a saved host, on the environment's server, which opens the browser. */
+function RevylSignIn(props: { environmentId: EnvironmentId; hostId: string; busy: boolean }) {
+  const gt = useGT();
+  const signIn = useAtomCommand(deviceEnvironment.revylSignIn, { reportFailure: false });
+  const signOut = useAtomCommand(deviceEnvironment.revylSignOut, { reportFailure: false });
+  const input: DeviceRevylAccountInput = { hostId: props.hostId };
+  const opened = useAtomValue(
+    deviceRevylAccountCheck({ environmentId: props.environmentId, input }),
+  );
+  const [pending, setPending] = useState<"signIn" | "signOut" | null>(null);
+  const [answer, setAnswer] = useState<
+    { account: DeviceRevylAccount } | { error: string; account?: DeviceRevylAccount } | null
+  >(null);
+  const checked =
+    opened._tag === "Success" ? opened.value : opened._tag === "Failure" ? undefined : null;
+  const account = answer?.account ?? checked;
+  const error =
+    answer && "error" in answer
+      ? answer.error
+      : !answer && opened._tag === "Failure"
+        ? failureMessage(opened.cause)
+        : null;
+  const run = async (command: typeof signIn, kind: "signIn" | "signOut") => {
+    setPending(kind);
+    const result = await command({ environmentId: props.environmentId, input });
+    setPending(null);
+    setAnswer(
+      result._tag === "Success"
+        ? { account: result.value }
+        : {
+            error: failureMessage(result.cause),
+            ...(account ? { account } : {}),
+          },
+    );
+  };
+  const disabled = props.busy || pending !== null || account === null;
+  return (
+    <div className="space-y-1.5 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        {account === null || pending !== null ? <Spinner size="xs" /> : null}
+        {pending === "signIn" ? (
+          <span className="text-muted-foreground">
+            <T>Finish signing in to Revyl in the browser on the server's computer.</T>
+          </span>
+        ) : account?.status === "signedIn" ? (
+          <span>
+            {account.account
+              ? gt("Signed in as {account}", { account: account.account })
+              : gt("Signed in with Revyl")}
+          </span>
+        ) : account?.status === "ended" ? (
+          <span className="text-destructive">
+            <T>Revyl ended this sign-in. Sign in again, or sign out to use the API key.</T>
+          </span>
+        ) : null}
+        <span className="flex-1" />
+        {account?.status !== "signedIn" ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={disabled}
+            onClick={() => void run(signIn, "signIn")}
+          >
+            {gt("Sign in with Revyl")}
+          </Button>
+        ) : null}
+        {account && account.status !== "signedOut" ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={disabled}
+            onClick={() => void run(signOut, "signOut")}
+          >
+            {gt("Sign out")}
+          </Button>
+        ) : null}
+      </div>
+      {error === null ? null : (
+        <p className="text-xs text-destructive" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
 }
 
 export function RevylDeviceHostEditor(props: {
@@ -197,6 +298,47 @@ export function RevylDeviceHostEditor(props: {
                 ) : null}
               </div>
             </div>
+            <label className="block space-y-1.5 text-sm">
+              <span>{gt("Sign in with Revyl client ID")}</span>
+              <Input
+                value={draft.oauthClientId ?? ""}
+                placeholder={gt("Optional")}
+                disabled={props.busy}
+                onChange={(event) => {
+                  const value = event.target.value.trim();
+                  setDraft((current) => {
+                    const next = { ...current };
+                    delete next.oauthClientId;
+                    return value ? { ...next, oauthClientId: value } : next;
+                  });
+                }}
+              />
+            </label>
+            <p className="text-xs text-muted-foreground">
+              <T>
+                Signed in, Revyl Macs use the sign-in instead of the API key; phones keep using the
+                key.
+              </T>
+            </p>
+            <p className="text-xs text-muted-foreground">
+              <T>
+                Preview: Revyl registers sign-in apps on staging only. On production, leave the
+                client ID empty and the host uses its API key.
+              </T>
+            </p>
+            {!props.isNew &&
+            props.host.oauthClientId !== undefined &&
+            draft.oauthClientId === props.host.oauthClientId ? (
+              <RevylSignIn
+                environmentId={props.environmentId}
+                hostId={props.host.id}
+                busy={props.busy}
+              />
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                <T>Save the host with a client ID to sign in.</T>
+              </p>
+            )}
             {appUrl("iosAppUrl", gt("iOS app URL"), "https://…/MyApp-simulator.zip")}
             {appUrl("androidAppUrl", gt("Android app URL"), "https://…/app-debug.apk")}
             <p className="text-xs text-muted-foreground">

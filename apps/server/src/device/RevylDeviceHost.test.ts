@@ -4,10 +4,12 @@ import type { RevylDeviceHostConfig } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
@@ -16,11 +18,14 @@ import { HttpClient, HttpClientResponse, HttpServerRequest, HttpServerResponse }
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Socket from "effect/socket/Socket";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as ExternalLauncher from "../process/externalLauncher.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import type * as DeviceHost from "./DeviceHost.ts";
 import { AGENT_DEVICE_VERSION } from "./DeviceToolchain.ts";
 import * as RevylDeviceHost from "./RevylDeviceHost.ts";
+import * as RevylOAuth from "./RevylOAuth.ts";
 
 const RUN_ID = "22f76fea-8249-4333-b131-9642526531fd";
 const WHEP = "https://bridge.test/play/live-1";
@@ -58,6 +63,7 @@ const fakeRevyl = Effect.gen(function* () {
   const requests: Array<{
     readonly method: string;
     readonly url: string;
+    readonly authorization: string | undefined;
     readonly contentType: string | undefined;
     readonly body: string;
   }> = [];
@@ -85,12 +91,15 @@ const fakeRevyl = Effect.gen(function* () {
     staleReads: 0,
     pending: new Map<string, string>(),
   };
-  const http = HttpClient.make((request) =>
-    Effect.sync(() => {
+  /** Seconds Revyl takes to answer a Mac screen action, as when it is finding a described target. */
+  const slow = { macActionSeconds: 0 };
+  const http = HttpClient.make((request) => {
+    const answer = Effect.sync(() => {
       const url = new URL(request.url);
       requests.push({
         method: request.method,
         url: url.origin + url.pathname,
+        authorization: request.headers.authorization,
         contentType: request.body._tag === "Uint8Array" ? request.body.contentType : undefined,
         body: request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "",
       });
@@ -107,7 +116,39 @@ const fakeRevyl = Effect.gen(function* () {
             )
           : json({});
       }
-      if (request.headers.authorization !== "Bearer revyl-key") return json({}, 401);
+      if (url.pathname === "/.well-known/oauth-authorization-server/api/v1/oauth2")
+        return json({
+          issuer: "https://backend.revyl.ai/api/v1/oauth2",
+          authorization_endpoint: "https://backend.revyl.ai/api/v1/oauth2/authorize",
+          token_endpoint: "https://backend.revyl.ai/api/v1/oauth2/token",
+        });
+      if (url.pathname === "/api/v1/oauth2/token")
+        return json({
+          access_token: "oauth-access",
+          refresh_token: "oauth-refresh-2",
+          expires_in: 3600,
+        });
+      // An organization whose Revyl refuses Sign in with Revyl the Mac's screen feed.
+      if (
+        request.headers.authorization === "Bearer oauth-access" &&
+        url.pathname.includes("/device-sessions/")
+      )
+        return json(
+          {
+            detail: {
+              error: "not_available_to_oauth_apps",
+              message: "OAuth apps can't use this endpoint.",
+              required_scope: null,
+            },
+            code: "access_denied",
+          },
+          403,
+        );
+      if (
+        request.headers.authorization !== "Bearer revyl-key" &&
+        request.headers.authorization !== "Bearer oauth-access"
+      )
+        return json({}, 401);
       const body = () =>
         request.body._tag === "Uint8Array"
           ? JSON.parse(new TextDecoder().decode(request.body.body))
@@ -211,8 +252,11 @@ const fakeRevyl = Effect.gen(function* () {
         return json({ success: true });
       }
       return json({}, 404);
-    }),
-  );
+    });
+    return slow.macActionSeconds > 0 && request.url.endsWith("/screen/actions")
+      ? Effect.delay(answer, `${slow.macActionSeconds} seconds`)
+      : answer;
+  });
   const runner = ProcessRunner.ProcessRunner.of({
     run: (input) =>
       Effect.gen(function* () {
@@ -244,6 +288,7 @@ const fakeRevyl = Effect.gen(function* () {
     computers,
     web,
     restarts,
+    slow,
     endSession,
   };
 });
@@ -260,15 +305,50 @@ const layer = Layer.mergeAll(
   makeSecretResolver(),
 ).pipe(Layer.provideMerge(NodeServices.layer));
 
+/** Sign in with Revyl over the fake Revyl, signed in with `accessToken` when one is given. */
+const makeAccounts = (revyl: Effect.Success<typeof fakeRevyl>, accessToken?: string) => {
+  const store = new Map<string, Uint8Array>();
+  if (accessToken)
+    store.set(
+      `revyl-device-host-${Base64Url.encode("revyl")}-oauth`,
+      new TextEncoder().encode(
+        JSON.stringify({
+          apiOrigin: "https://backend.revyl.ai",
+          clientId: "revylapp_t3",
+          accessToken,
+          refreshToken: "oauth-refresh-1",
+          expiresAt: 3_600_000,
+        }),
+      ),
+    );
+  return RevylOAuth.make.pipe(
+    Effect.provideService(HttpClient.HttpClient, revyl.http),
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.mock(ServerSecretStore.ServerSecretStore)({
+          get: (name) => Effect.sync(() => Option.fromNullishOr(store.get(name))),
+          set: (name, value) => Effect.sync(() => void store.set(name, value)),
+          remove: (name) => Effect.sync(() => void store.delete(name)),
+        }),
+        Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      ),
+    ),
+  );
+};
+
 const makeHost = (
   revyl: Effect.Success<typeof fakeRevyl>,
   hostConfig: RevylDeviceHostConfig,
   scope: Scope.Scope,
   environment: NodeJS.ProcessEnv = {},
+  signedInWith?: string,
 ) =>
-  RevylDeviceHost.make(
-    hostConfig,
-    Effect.succeed({ nodePath: "node", entryPath: "/tools/agent-device.mjs" }),
+  Effect.flatMap(makeAccounts(revyl, signedInWith), (accounts) =>
+    RevylDeviceHost.make(
+      hostConfig,
+      Effect.succeed({ nodePath: "node", entryPath: "/tools/agent-device.mjs" }),
+      accounts,
+    ),
   ).pipe(
     Effect.provideService(HttpClient.HttpClient, revyl.http),
     Effect.provideService(ProcessRunner.ProcessRunner, revyl.runner),
@@ -800,6 +880,64 @@ describe("Revyl Macs", () => {
       }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
+  it.effect(
+    "signed in with Revyl, runs a Mac's lifecycle on the sign-in, refreshing once on a 401, and says why Revyl refuses its screen",
+    () =>
+      Effect.gen(function* () {
+        const revyl = yield* fakeRevyl;
+        const scope = yield* Scope.make();
+        const host = yield* makeHost(
+          revyl,
+          config({ apiKey: "", macs: true, oauthClientId: "revylapp_t3" }),
+          scope,
+          {},
+          "oauth-stale",
+        );
+        expect(yield* host.platformAvailability("macos")).toEqual({
+          platform: "macos",
+          available: true,
+        });
+        expect(yield* host.platformAvailability("android")).toMatchObject({
+          available: false,
+          reason: "Add a Revyl API key for Revyl in Settings, or set REVYL_API_KEY.",
+        });
+        const ready = yield* host.ensureReady(() => Effect.void);
+        const catalog = (yield* ready.devices.list).devices.find(
+          (device) => device.id === "revyl:macos",
+        );
+
+        const refused = yield* Effect.flip(ready.devices.boot(catalog!));
+        expect(refused).toMatchObject({
+          _tag: "DeviceBootError",
+          diagnostics:
+            "Revyl does not let Sign in with Revyl do this yet (not_available_to_oauth_apps). Sign out of Revyl in Settings to use the API key.",
+        });
+        const create = revyl.requests.find(
+          (request) => request.method === "POST" && request.url.endsWith("/api/v1/computer-runs"),
+        );
+        const computerId = JSON.parse(create!.body).computer_session_id;
+        expect(
+          revyl.requests
+            .filter(({ url }) => url.startsWith("https://backend.revyl.ai/api/v1/"))
+            .map(({ method, url, authorization }) => [
+              method,
+              url.slice("https://backend.revyl.ai/api/v1".length),
+              authorization,
+            ]),
+        ).toEqual([
+          ["GET", "/computer-runs/persistent", "Bearer oauth-stale"],
+          ["POST", "/oauth2/token", undefined],
+          ["GET", "/computer-runs/persistent", "Bearer oauth-access"],
+          ["POST", "/computer-runs", "Bearer oauth-access"],
+          ["GET", `/computer-runs/${computerId}`, "Bearer oauth-access"],
+          ["GET", "/execution/device-sessions/run-1", "Bearer oauth-access"],
+          ["POST", `/computer-runs/${computerId}/stop`, "Bearer oauth-access"],
+        ]);
+        expect(revyl.computers.get(computerId)?.state).toBe("stopped");
+        yield* Scope.close(scope, Exit.void);
+      }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
   it.effect("starts a stopped Mac again on the stream of its new run", () =>
     Effect.gen(function* () {
       const revyl = yield* fakeRevyl;
@@ -1020,6 +1158,34 @@ describe("Revyl Macs", () => {
 });
 
 describe("Revyl Mac agent input", () => {
+  it.effect("waits past the request timeout while Revyl finds an agent's described target", () =>
+    Effect.gen(function* () {
+      const revyl = yield* fakeRevyl;
+      const scope = yield* Scope.make();
+      const host = yield* makeHost(revyl, config({ macs: true }), scope);
+      const ready = yield* host.ensureReady(() => Effect.void);
+      const catalog = (yield* ready.devices.list).devices.find(
+        (device) => device.id === "revyl:macos",
+      )!;
+      const deviceId = yield* ready.devices.boot(catalog);
+      const mac = { ...catalog, id: deviceId, booted: true };
+      revyl.slow.macActionSeconds = 20;
+
+      const clicking = yield* ready.devices.act!(mac, {
+        action: "click",
+        target: "the Save button",
+      }).pipe(Effect.forkChild);
+      yield* TestClock.adjust("20 seconds");
+      yield* Fiber.join(clicking);
+
+      expect(yield* Queue.take(revyl.macActions)).toEqual({
+        action: { action: "click", target: "the Save button" },
+        screenshot: false,
+      });
+      yield* Scope.close(scope, Exit.void);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
   it.effect(
     "clicks a described target, double-clicks, scrolls, and presses chords for an agent",
     () =>
