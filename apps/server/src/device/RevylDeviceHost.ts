@@ -891,8 +891,10 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
     ),
   );
 
-  const createMac = Effect.fn("RevylDeviceHost.createMac")(function* (credential: string | null) {
-    const computerId = yield* Effect.sync(() => SecureRandom.uuidV4Unsafe());
+  const createMac = Effect.fn("RevylDeviceHost.createMac")(function* (
+    credential: string | null,
+    computerId: string,
+  ) {
     yield* macJson(credential, "POST", "/api/v1/computer-runs", {
       computer_session_id: computerId,
       os: "macos",
@@ -900,7 +902,6 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
       ...(config.macSnapshot ? { from_snapshot: config.macSnapshot } : {}),
     });
     yield* Effect.logInfo("Created a Revyl Mac", { computerId });
-    return computerId;
   });
 
   /**
@@ -911,6 +912,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
   const startMac = Effect.fn("RevylDeviceHost.startMac")(function* (
     credential: string | null,
     computerId: string,
+    onStartSent: Effect.Effect<void>,
   ) {
     const before = yield* readComputer(credential, computerId).pipe(
       Effect.catchIf(
@@ -920,6 +922,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
     );
     if (before?.state === "starting" || before?.state === "running") return false;
     for (let attempt = 1; ; attempt++) {
+      yield* onStartSent;
       const answer = yield* macSend(
         credential,
         HttpClientRequest.post(`${apiOrigin}${computerRoute(computerId, "/start")}`),
@@ -1048,32 +1051,52 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
     function* (device: DeviceHost.HostDevice) {
       const credential = yield* macCredential;
       const stopsAtOpen = stops;
-      const computerId = device.id === MAC_CATALOG_ID ? yield* createMac(credential) : device.id;
-      const started = device.id === MAC_CATALOG_ID || (yield* startMac(credential, computerId));
-      const stopIfStarted = started ? stopMac(credential, computerId) : Effect.void;
-      const mac = yield* attachMac(credential, computerId).pipe(
-        Effect.tapError(() => stopIfStarted),
+      const creating = device.id === MAC_CATALOG_ID;
+      const computerId = creating
+        ? yield* Effect.sync(() => SecureRandom.uuidV4Unsafe())
+        : device.id;
+      // Set before each create or start request, so an open that fails or is interrupted after
+      // sending one stops the Mac instead of leaving it running untracked.
+      let startedHere = false;
+      const markStarted = Effect.sync(() => {
+        startedHere = true;
+      });
+      return yield* Effect.gen(function* () {
+        if (creating) {
+          yield* markStarted;
+          yield* createMac(credential, computerId);
+        } else {
+          startedHere = yield* startMac(credential, computerId, markStarted);
+        }
+        const mac = yield* attachMac(credential, computerId);
+        if (stops !== stopsAtOpen)
+          return yield* unavailable("Device support stopped while the Mac was opening.");
+        macs.set(computerId, mac);
+        if (startedHere) macsStartedHere.add(computerId);
+        const idleMs = config.macIdleMinutes * 60_000;
+        yield* FiberMap.run(
+          maxAge,
+          macIdleKey(computerId),
+          Effect.gen(function* () {
+            while (true) {
+              yield* Effect.sleep(MAC_IDLE_CHECK);
+              if ((yield* Clock.currentTimeMillis) - mac.activeAt < idleMs) continue;
+              yield* Effect.logInfo("Stopping an idle Revyl Mac", { computerId });
+              return yield* releaseMac(mac);
+            }
+          }),
+        );
+        return computerId;
+      }).pipe(
+        Effect.onExit((exit) =>
+          Effect.suspend(() => {
+            if (exit._tag === "Success" || !startedHere) return Effect.void;
+            macs.delete(computerId);
+            macsStartedHere.delete(computerId);
+            return stopMac(credential, computerId);
+          }),
+        ),
       );
-      if (stops !== stopsAtOpen) {
-        yield* stopIfStarted;
-        return yield* unavailable("Device support stopped while the Mac was opening.");
-      }
-      macs.set(computerId, mac);
-      if (started) macsStartedHere.add(computerId);
-      const idleMs = config.macIdleMinutes * 60_000;
-      yield* FiberMap.run(
-        maxAge,
-        macIdleKey(computerId),
-        Effect.gen(function* () {
-          while (true) {
-            yield* Effect.sleep(MAC_IDLE_CHECK);
-            if ((yield* Clock.currentTimeMillis) - mac.activeAt < idleMs) continue;
-            yield* Effect.logInfo("Stopping an idle Revyl Mac", { computerId });
-            return yield* releaseMac(mac);
-          }
-        }),
-      );
-      return computerId;
     },
     Effect.mapError((error) =>
       error._tag === "DeviceHostUnavailableError"

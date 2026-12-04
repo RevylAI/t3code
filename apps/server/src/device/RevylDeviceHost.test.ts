@@ -960,6 +960,35 @@ describe("Revyl Macs", () => {
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
+  it.effect("stops a Mac it started when the open is interrupted before the Mac streams", () =>
+    Effect.gen(function* () {
+      const revyl = yield* fakeRevyl;
+      revyl.computers.set("mac-1", {
+        computer_id: "mac-1",
+        state: "stopped",
+        run_session_id: "run-1",
+        runs: 1,
+      });
+      revyl.restarts.stopping.add("run-1");
+      revyl.restarts.staleReads = 1_000;
+      const scope = yield* Scope.make();
+      const host = yield* makeHost(revyl, config({ macs: true }), scope);
+      const ready = yield* host.ensureReady(() => Effect.void);
+      const stopped = (yield* ready.devices.list).devices.find((device) => device.id === "mac-1");
+
+      const booting = yield* ready.devices.boot(stopped!).pipe(Effect.forkChild);
+      yield* TestClock.adjust("3 seconds");
+      expect(revyl.computers.get("mac-1")?.state).toBe("running");
+      yield* Fiber.interrupt(booting);
+      yield* Scope.close(scope, Exit.void);
+
+      expect(revyl.computers.get("mac-1")?.state).toBe("stopped");
+      expect(revyl.requests.map(({ url }) => url)).toContain(
+        "https://backend.revyl.ai/api/v1/computer-runs/mac-1/stop",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
   it.effect("streams a reopened Mac's new run, not the last run that is still stopping", () =>
     Effect.gen(function* () {
       const revyl = yield* fakeRevyl;
