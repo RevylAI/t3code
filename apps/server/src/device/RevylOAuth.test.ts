@@ -25,6 +25,7 @@ const host: RevylDeviceHostConfig = {
   maxSessions: 2,
   maxSessionMinutes: 30,
   macs: true,
+  webApps: false,
   macIdleMinutes: 15,
   oauthClientId: "revylapp_t3",
 };

@@ -836,6 +836,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
     );
 
   const isUnavailable = Schema.is(DeviceHostUnavailableError);
+  const isOperationError = Schema.is(DeviceOperationError);
 
   const proxyRoute = (lease: Pick<Lease, "runId">, action: string) =>
     `/api/v1/execution/device-proxy/${encodeURIComponent(lease.runId)}/${action}`;
@@ -1118,7 +1119,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
       Effect.timeout(AGENT_ACTION_TIMEOUT),
       Effect.scoped,
       Effect.mapError((cause) =>
-        cause instanceof DeviceOperationError
+        isOperationError(cause)
           ? cause
           : new DeviceOperationError({
               operation: "input",
@@ -1858,7 +1859,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
       /** The text an action types, or null for one that types nothing. */
       readonly typed: (action: A) => string | null;
       readonly type: (text: string) => A;
-      readonly send: (action: A) => ReturnType<typeof revylJson>;
+      readonly send: (action: A) => ReturnType<typeof macJson>;
       readonly onInput?: (at: number) => void;
     },
   ) {
