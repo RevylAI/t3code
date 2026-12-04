@@ -20,6 +20,7 @@ export const newRevylDeviceHost = (
   maxSessions: 2,
   maxSessionMinutes: 30,
   macs: false,
+  webApps: false,
   macIdleMinutes: 15,
 });
 

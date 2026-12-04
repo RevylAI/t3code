@@ -360,13 +360,15 @@ export function DevicePanel(props: {
                           <h3 className="font-medium">
                             {group.platform === "macos"
                               ? gt("Revyl Macs")
-                              : group.devices.some((device) => device.physical)
-                                ? group.platform === "ios"
-                                  ? gt("iOS Devices")
-                                  : gt("Android Devices")
-                                : group.platform === "ios"
-                                  ? gt("iOS Simulators")
-                                  : gt("Android Emulators")}
+                              : group.platform === "web"
+                                ? gt("Revyl web apps")
+                                : group.devices.some((device) => device.physical)
+                                  ? group.platform === "ios"
+                                    ? gt("iOS Devices")
+                                    : gt("Android Devices")
+                                  : group.platform === "ios"
+                                    ? gt("iOS Simulators")
+                                    : gt("Android Emulators")}
                           </h3>
                         </div>
                         <DiscoveryList>
@@ -532,7 +534,13 @@ function DeviceDiscoveryWarning(props: {
   if (dismissedCause !== null && dismissedCause !== cause) setDismissedCause(null);
   if (dismissedCause === cause) return null;
   const platforms = props.incompletePlatforms.map((platform) =>
-    platform === "macos" ? "macOS" : platform === "ios" ? "iOS" : "Android",
+    platform === "macos"
+      ? "macOS"
+      : platform === "web"
+        ? "Web"
+        : platform === "ios"
+          ? "iOS"
+          : "Android",
   );
   return (
     <div
@@ -602,7 +610,7 @@ function DeviceDiscoveryWarning(props: {
 
 function groupDevices(state: DeviceServiceState) {
   const groups: Array<{ platform: DevicePlatform; devices: DeviceSummary[] }> = [];
-  for (const platform of ["ios", "android", "macos"] as const) {
+  for (const platform of ["ios", "android", "macos", "web"] as const) {
     const devices = state.devices
       .filter((device) => device.platform === platform)
       .toSorted((a, b) => Number(b.booted) - Number(a.booted) || a.name.localeCompare(b.name));

@@ -4,6 +4,7 @@ import {
   type DeviceHostSummary,
   type DeviceId,
   type DevicePlatform,
+  type DeviceScreenAction,
   type DeviceServiceState,
   type DeviceSummary,
   DeviceToolUnavailableError,
@@ -181,10 +182,6 @@ const pickDevice = Effect.fn("handlers.pickDevice")(function* (
     const { deviceId, hostId } = input;
     const devices = yield* DeviceService.DeviceService;
     const located = yield* devices.locateDevice({ deviceId, hostId }).pipe(mapLocateErrors);
-    if (Option.isSome(located) && located.value.platform === "macos")
-      return yield* new DeviceToolUnavailableError({
-        reason: `${deviceId} is a Mac, which device tools cannot drive. Use a simulator or emulator.`,
-      });
     if (Option.isSome(located)) return located.value;
     const target =
       hostId === undefined
@@ -206,6 +203,7 @@ const pickDevice = Effect.fn("handlers.pickDevice")(function* (
     (device) =>
       device.hostId === hostId &&
       device.platform !== "macos" &&
+      device.platform !== "web" &&
       (input.platform === undefined || device.platform === input.platform),
   );
   if (candidates.length === 0) {
@@ -276,6 +274,46 @@ const settleClaims = Effect.fn("handlers.settleClaims")(function* (opened: {
 
 const toolError = (error: DeviceError | DeviceToolUnavailableError) => error;
 
+const isDesktop = (platform: DevicePlatform) => platform === "macos" || platform === "web";
+
+function desktopQuickStart(device: DeviceSummary): string {
+  const what =
+    device.platform === "macos"
+      ? "This is a Revyl Mac (alpha in T3 Code). It bills the Revyl organization while it runs; device_close with shutdown: true stops it and saves its disk."
+      : "This is a Revyl cloud browser on one of the organization's web apps (alpha in T3 Code). It bills the Revyl organization until it stops, so call device_close with shutdown: true when you are done.";
+  return [
+    what,
+    `agent-device cannot drive it. Call device_screenshot to see the screen, then device_input with deviceId ${device.id}: click (x,y from the screenshot, or a described target such as 'the Search field'), ${device.platform === "macos" ? "double_click, right_click, " : "right_click, "}drag, scroll, type into the focused field, key (enter, escape, tab, ${device.platform === "macos" ? "cmd+c" : "ctrl+a"}, ...)${device.platform === "web" ? ", or navigate to a url" : ""}. Take a screenshot after each step to check what happened.`,
+  ].join(" ");
+}
+
+/** What an input is missing for its action, or undefined when it has what it needs. */
+function screenActionProblem(input: DeviceScreenAction): string | undefined {
+  const hasPoint = input.x !== undefined && input.y !== undefined;
+  switch (input.action) {
+    case "click":
+    case "double_click":
+    case "right_click":
+      return hasPoint === (input.target !== undefined)
+        ? `${input.action} needs either x and y or a target.`
+        : undefined;
+    case "drag":
+      return hasPoint && input.toX !== undefined && input.toY !== undefined
+        ? undefined
+        : "drag needs x, y, toX and toY.";
+    case "scroll":
+      return hasPoint && input.direction !== undefined
+        ? undefined
+        : "scroll needs x, y and direction.";
+    case "type":
+      return input.text === undefined ? "type needs text." : undefined;
+    case "key":
+      return input.keys === undefined ? "key needs keys." : undefined;
+    case "navigate":
+      return input.url === undefined ? "navigate needs url." : undefined;
+  }
+}
+
 const handlers = {
   device_list: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
@@ -342,6 +380,7 @@ const handlers = {
         after.devices.find(
           (candidate) => candidate.hostId === session.hostId && candidate.id === session.deviceId,
         ) ?? target;
+      if (isDesktop(device.platform)) return { device, quickStart: desktopQuickStart(device) };
       // Target the opened device: an Expo device and its agent-device daemon
       // exist only once its session runs, and Android ids change on boot.
       const opened = {
@@ -430,6 +469,60 @@ const handlers = {
           ...pngDimensions(shot.png),
         },
       };
+    }).pipe(Effect.mapError(toolError)),
+  ),
+  device_input: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* requireDeviceAccess;
+      const devices = yield* DeviceService.DeviceService;
+      const threadId = scope.thread.threadId;
+      const { deviceId: _deviceId, hostId: _hostId, ...screenAction } = input;
+      const problem = screenActionProblem(screenAction);
+      if (problem) return yield* new DeviceToolUnavailableError({ reason: problem });
+      const hostId =
+        input.hostId === undefined
+          ? undefined
+          : yield* resolveHostId((yield* devices.state).hosts, input.hostId);
+      const target =
+        input.deviceId === undefined
+          ? (yield* devices.sessionsForThread(threadId)).findLast(
+              (session) => hostId === undefined || session.hostId === hostId,
+            )
+          : Option.getOrUndefined(
+              yield* devices
+                .locateSession({ threadId, deviceId: input.deviceId, hostId })
+                .pipe(mapLocateErrors),
+            );
+      if (!target) {
+        return yield* new DeviceToolUnavailableError({
+          reason:
+            input.deviceId === undefined
+              ? "No device is open in this thread. Call device_open first."
+              : `Device ${input.deviceId} is not open in this thread. Call device_open first.`,
+        });
+      }
+      const device = yield* devices.act(target, screenAction).pipe(
+        Effect.catchTags({
+          DeviceActionUnavailableError: (error) =>
+            Effect.fail(
+              new DeviceToolUnavailableError({
+                reason: isDesktop(error.platform)
+                  ? error.message
+                  : `device_input drives Macs and web browsers. Drive this ${error.platform === "ios" ? "iOS" : "Android"} device with the agent-device command device_open returned.`,
+              }),
+            ),
+          DeviceOperationError: (error) =>
+            Effect.fail(
+              new DeviceToolUnavailableError({
+                reason:
+                  typeof error.cause === "string"
+                    ? `${error.message} ${error.cause}`
+                    : error.message,
+              }),
+            ),
+        }),
+      );
+      return { device };
     }).pipe(Effect.mapError(toolError)),
   ),
   device_close: McpToolAccess.actsAsCaller((input) =>

@@ -18,7 +18,13 @@ import { cn } from "~/lib/utils";
 import { m, type MessageResolver } from "~/i18n/messages";
 
 const platformName = (platform: DevicePlatform) =>
-  platform === "macos" ? "macOS" : platform === "ios" ? "iOS" : "Android";
+  platform === "macos"
+    ? "macOS"
+    : platform === "web"
+      ? "Web"
+      : platform === "ios"
+        ? "iOS"
+        : "Android";
 
 const deviceHubDescription = msg(
   "Enable this environment to open simulators and emulators, whether they run here or on a remote device host.",

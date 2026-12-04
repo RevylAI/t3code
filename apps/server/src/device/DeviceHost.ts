@@ -1,4 +1,5 @@
 import type {
+  DeviceActionUnavailableError,
   DeviceBootError,
   DeviceHostId,
   DeviceHostUnavailableError,
@@ -6,6 +7,7 @@ import type {
   DeviceOperationError,
   DevicePlatform,
   DevicePlatformAvailability,
+  DeviceScreenAction,
   DeviceSummary,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -133,6 +135,11 @@ export interface DeviceOperations {
     readonly platform: DevicePlatform;
   }) => Effect.Effect<void, DeviceOperationError>;
   readonly screenshot: (device: HostDevice) => Effect.Effect<Uint8Array, DeviceOperationError>;
+  /** Clicks, types, or presses keys on a desktop screen agent-device cannot drive. */
+  readonly act?: (
+    device: HostDevice,
+    action: DeviceScreenAction,
+  ) => Effect.Effect<void, DeviceOperationError | DeviceActionUnavailableError>;
   /**
    * For hosts that run one agent-device daemon per device instead of one per
    * host. `agentDeviceId` is the id agent-device selects the device by, when

@@ -550,6 +550,7 @@ const PLATFORM_NAMES = {
   ios: "iOS Simulators",
   android: "Android Emulators",
   macos: "Macs",
+  web: "Web browsers",
 } as const;
 /** A complete PNG holding only the header T3 reads; replay has no screens to send. */
 const capture = (width: number, height: number) => {

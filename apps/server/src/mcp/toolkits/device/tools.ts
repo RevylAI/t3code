@@ -1,7 +1,9 @@
 import {
   OrchestratorMcpFailure,
   DeviceToolCloseInput,
+  DeviceSummary,
   DeviceToolError,
+  DeviceToolInputInput,
   DeviceToolListResult,
   DeviceToolOpenInput,
   DeviceToolOpenResult,
@@ -29,7 +31,7 @@ const DeviceToolFailure = Schema.Union([DeviceToolError, OrchestratorMcpFailure]
 
 const DeviceListTool = Tool.make("device_list", {
   description:
-    "List iOS Simulators and Android Emulators on every device host, what each host can run, and what is open in this thread's Device panel. Call before `device_open` when you do not know a device id.",
+    "List iOS Simulators, Android Emulators, Macs and web apps on every device host, what each host can run, and what is open in this thread's Device panel. Call before `device_open` when you do not know a device id.",
   // An empty struct serializes as `anyOf [object, array]`, which some
   // providers reject and then drop every tool on the server with it.
   parameters: Schema.Struct({
@@ -50,7 +52,7 @@ const DeviceListTool = Tool.make("device_list", {
 
 const DeviceOpenTool = Tool.make("device_open", {
   description:
-    "Open a simulator or emulator for this thread. Pass `deviceId` and `hostId` from `device_list`. When `device_list` shows a booted device of the platform you need, open that one instead of booting another. Boots it if needed and shows it in the user's Device panel. Returns the `agent-device` CLI call pinned to that device. Drive the device with that CLI.",
+    "Open a device for this thread. Pass `deviceId` and `hostId` from `device_list`. When `device_list` shows a booted device of the platform you need, open that one instead of booting another. Boots it if needed and shows it in the user's Device panel. Returns the `agent-device` CLI call pinned to that device; drive the device with that CLI, or a Revyl Mac or web app with `device_input`.",
   parameters: DeviceToolOpenInput,
   success: DeviceToolOpenResult,
   failure: DeviceToolFailure,
@@ -72,7 +74,7 @@ const DeviceOpenTool = Tool.make("device_open", {
 
 export const DeviceScreenshotTool = Tool.make("device_screenshot", {
   description:
-    "Get a PNG of an open device's screen. For taps and text, use the `agent-device` CLI.",
+    "Get a PNG of an open device's screen. For taps and text, use the `agent-device` CLI, or `device_input` on a Revyl Mac or web app.",
   parameters: DeviceToolTargetInput,
   success: DeviceToolScreenshotResult,
   failure: DeviceToolFailure,
@@ -82,6 +84,21 @@ export const DeviceScreenshotTool = Tool.make("device_screenshot", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const DeviceInputTool = Tool.make("device_input", {
+  description:
+    "Click, drag, scroll, type or press keys on an open Revyl Mac or Revyl web app. x,y are `device_screenshot` pixels. Screenshot after each input to check it.",
+  parameters: DeviceToolInputInput,
+  success: Schema.Struct({ device: DeviceSummary }),
+  failure: DeviceToolFailure,
+  dependencies,
+})
+  .annotate(Tool.Title, "Drive device")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
@@ -100,7 +117,12 @@ const DeviceCloseTool = Tool.make("device_close", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
-export const DeviceStandardToolkit = Toolkit.make(DeviceListTool, DeviceOpenTool, DeviceCloseTool);
+export const DeviceStandardToolkit = Toolkit.make(
+  DeviceListTool,
+  DeviceOpenTool,
+  DeviceInputTool,
+  DeviceCloseTool,
+);
 
 export const DeviceScreenshotToolkit = Toolkit.make(DeviceScreenshotTool);
 
@@ -108,5 +130,6 @@ export const DeviceToolkit = Toolkit.make(
   DeviceListTool,
   DeviceOpenTool,
   DeviceScreenshotTool,
+  DeviceInputTool,
   DeviceCloseTool,
 );

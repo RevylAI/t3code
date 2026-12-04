@@ -1,15 +1,17 @@
 /**
- * Alpha: Revyl cloud devices on an agent-device daemon per session, which agents drive, with the
- * panel served from Revyl's WHEP stream. Persistent Revyl Macs open by create or start and close by
- * stop, which saves their disk; they are watched and driven through Revyl screen actions only.
+ * Alpha: Revyl cloud devices on an agent-device daemon per session, with the panel served from
+ * Revyl's WHEP stream. Persistent Revyl Macs (Revyl screen actions) and the organization's web apps
+ * (cloud browsers on Revyl's device proxy) have no agent-device target, so agents drive them by `act`.
  */
 import {
+  DeviceActionUnavailableError,
   DeviceBootError,
   type DeviceHostSummary,
   DeviceHostUnavailableError,
   DeviceOperationError,
   type DevicePlatform,
   type DevicePlatformAvailability,
+  type DeviceScreenAction,
   type MobileDevicePlatform,
   type RevylDeviceHostConfig,
 } from "@t3tools/contracts";
@@ -50,6 +52,8 @@ import type { AgentDeviceCli } from "./SimlockDeviceHost.ts";
 const REVYL_API = "https://backend.revyl.ai";
 const PLUGIN = "@agent-device/revyl";
 const REQUEST_TIMEOUT = Duration.seconds(15);
+/** An agent's input waits for Revyl to find a described target and for the screen to settle. */
+const AGENT_ACTION_TIMEOUT = Duration.seconds(60);
 // The plugin waits up to four minutes for Revyl to report the device connected.
 const OPEN_TIMEOUT = Duration.minutes(5);
 const COMMAND_TIMEOUT = Duration.minutes(2);
@@ -74,7 +78,12 @@ const MAC_CATALOG_ID = "revyl:macos";
 const MAC_START_ATTEMPTS = 8;
 const MAC_START_RETRY = Duration.seconds(15);
 const MAC_POLL = Duration.seconds(3);
+/** Revyl has taken over 15 minutes to start a stopped Mac again. */
+const MAC_START_TIMEOUT = Duration.minutes(20);
 const MAC_IDLE_CHECK = Duration.minutes(1);
+const WEB_CATALOG_PREFIX = "revyl:web:";
+const WEB_POLL = Duration.seconds(2);
+const LIVE_SESSION_STATES = new Set(["queued", "starting", "running"]);
 /** agent-device holds a cloud device for 5 minutes past its last command; this keeps a watched one. */
 const LEASE_HEARTBEAT = Duration.minutes(1);
 
@@ -124,9 +133,22 @@ const decodeComputer = Schema.decodeUnknownEffect(
 );
 const decodeScreenFeed = Schema.decodeUnknownEffect(
   Schema.Struct({
+    status: Schema.optional(Schema.NullOr(Schema.String)),
+    error_message: Schema.optional(Schema.NullOr(Schema.String)),
+    workflow_run_id: Schema.optional(Schema.NullOr(Schema.String)),
     whep_url: Schema.optional(Schema.NullOr(Schema.String)),
     screen_width: Schema.optional(Schema.NullOr(Schema.Number)),
     screen_height: Schema.optional(Schema.NullOr(Schema.Number)),
+  }),
+);
+const decodeWebApps = Schema.decodeUnknownEffect(
+  Schema.Struct({ items: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })) }),
+);
+const decodeStartedDevice = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    session_id: Schema.NullOr(Schema.String),
+    workflow_run_id: Schema.NullOr(Schema.String),
+    error: Schema.optional(Schema.NullOr(Schema.String)),
   }),
 );
 const decodeViewerIceServers = Schema.decodeUnknownEffect(
@@ -232,6 +254,23 @@ interface Mac {
   readonly views: Map<string, string>;
   /** When someone last opened its screen or sent it input. */
   activeAt: number;
+}
+
+/** A cloud browser Revyl opened on one of the organization's web apps, while it runs. */
+interface WebSession {
+  /** The web app's catalog id, which T3 lists, so each app has one browser at a time. */
+  readonly deviceId: string;
+  /** Revyl's device session, which stopping ends. */
+  readonly sessionId: string;
+  /** Revyl's workflow run, whose device proxy takes the browser's input. */
+  readonly runId: string;
+  readonly platform: "web";
+  readonly apiKey: string;
+  /** The page's viewport, in the CSS pixels its input uses. */
+  readonly screen: PanelScreen;
+  readonly whepUrl: string;
+  readonly iceServers: ReadonlyArray<typeof IceServer.Type>;
+  readonly views: Map<string, string>;
 }
 
 /** A Revyl screen action: a click, drag, key chord, or typed text, in the Mac's screen pixels. */
@@ -368,7 +407,7 @@ const MAC_NAMED_KEYS = new Map<number, string>([
   ]),
 ]);
 
-const isMacModifier = (usage: number) => MAC_MODIFIERS[usage] !== undefined;
+const isModifierKey = (usage: number) => MAC_MODIFIERS[usage] !== undefined;
 
 /**
  * The screen action one key press becomes on a Mac, given the modifier keys held: text for a plain
@@ -384,6 +423,240 @@ export const macKeyAction = (usage: number, held: ReadonlySet<number>): MacScree
   if (modifiers.every((modifier) => modifier === "shift")) return { action: "type", text };
   const plain = hidText(usage, false)!;
   return { action: "key", keys: [...modifiers, plain === " " ? "space" : plain].join("+") };
+};
+
+type WebModifier = "ctrl" | "shift" | "alt" | "meta";
+
+/** A device-proxy action on a cloud browser's page, in the page's CSS pixels. */
+export type WebPageAction =
+  | { readonly action: "tap"; readonly body: { readonly x: number; readonly y: number } }
+  | {
+      readonly action: "longpress";
+      readonly body: { readonly x: number; readonly y: number; readonly duration_ms: number };
+    }
+  | {
+      readonly action: "scroll";
+      readonly body: {
+        readonly x: number;
+        readonly y: number;
+        readonly dx: number;
+        readonly dy: number;
+      };
+    }
+  | { readonly action: "input"; readonly body: { readonly text: string } }
+  | {
+      readonly action: "key" | "hotkey";
+      readonly body: { readonly key: string; readonly modifiers: ReadonlyArray<WebModifier> };
+    };
+
+/** A panel touch on a page: a tap, a long press, or a scroll the way a finger drags the page. */
+export const webTouchAction = (
+  start: TouchPoint,
+  end: TouchPoint,
+  heldMs: number,
+  screen: Screen,
+): WebPageAction => {
+  const gesture = touchAction(start, end, heldMs, screen);
+  switch (gesture.action) {
+    case "drag": {
+      const { start_x: x, start_y: y, end_x, end_y } = gesture.body;
+      return { action: "scroll", body: { x, y, dx: x - end_x, dy: y - end_y } };
+    }
+    case "longpress":
+      return {
+        action: "longpress",
+        body: { ...gesture.body, duration_ms: Math.min(gesture.body.duration_ms, 5_000) },
+      };
+    case "tap":
+      return gesture;
+  }
+};
+
+const WEB_MODIFIERS: Readonly<Record<number, WebModifier>> = {
+  0xe0: "ctrl",
+  0xe1: "shift",
+  0xe2: "alt",
+  0xe3: "meta",
+  0xe4: "ctrl",
+  0xe5: "shift",
+  0xe6: "alt",
+  0xe7: "meta",
+};
+const WEB_NAMED_KEYS = new Map<number, string>([
+  [0x28, "ENTER"],
+  [0x58, "ENTER"],
+  [0x29, "ESCAPE"],
+  [0x2a, "BACKSPACE"],
+  [0x2b, "TAB"],
+  [0x4f, "ARROWRIGHT"],
+  [0x50, "ARROWLEFT"],
+  [0x51, "ARROWDOWN"],
+  [0x52, "ARROWUP"],
+]);
+/** The shortcuts Revyl's browser takes: select all, copy, and paste, with Control on any host. */
+const WEB_HOTKEYS = new Set(["a", "c", "v"]);
+
+/**
+ * The device-proxy action one key press becomes in a cloud browser: text typed into the focused
+ * field, a named key, or select all, copy, or paste from Control or Command. Other shortcuts type
+ * nothing.
+ */
+export const webKeyAction = (usage: number, held: ReadonlySet<number>): WebPageAction | null => {
+  const modifiers = [...new Set([...held].flatMap((key) => WEB_MODIFIERS[key] ?? []))];
+  const named = WEB_NAMED_KEYS.get(usage);
+  if (named) return { action: "key", body: { key: named, modifiers } };
+  const text = hidText(usage, modifiers.includes("shift"));
+  if (text === null) return null;
+  if (modifiers.every((modifier) => modifier === "shift"))
+    return { action: "input", body: { text } };
+  const plain = hidText(usage, false)!;
+  const shortcut = modifiers.length === 1 && (modifiers[0] === "ctrl" || modifiers[0] === "meta");
+  return shortcut && WEB_HOTKEYS.has(plain)
+    ? { action: "hotkey", body: { key: plain.toUpperCase(), modifiers: ["ctrl"] } }
+    : null;
+};
+
+/** A Revyl request: the action, and the JSON body it takes. */
+export interface RevylAgentAction {
+  readonly action: string;
+  readonly body: Readonly<Record<string, unknown>>;
+}
+
+const point = (input: DeviceScreenAction) =>
+  input.target !== undefined ? { target: input.target } : { x: input.x, y: input.y };
+
+/**
+ * The screen action an agent's input becomes on a Mac, in screenshot pixels, or null for one a Mac
+ * does not take. Inputs arrive with the fields their action needs.
+ */
+const macAgentAction = (input: DeviceScreenAction): RevylAgentAction | null => {
+  switch (input.action) {
+    case "click":
+    case "double_click":
+    case "right_click":
+      return {
+        action: "click",
+        body: {
+          action: "click",
+          ...point(input),
+          ...(input.action === "right_click" ? { button: "right" } : {}),
+          ...(input.action === "double_click" ? { count: 2 } : {}),
+        },
+      };
+    case "drag":
+      return {
+        action: "drag",
+        body: {
+          action: "drag",
+          start_x: input.x,
+          start_y: input.y,
+          end_x: input.toX,
+          end_y: input.toY,
+        },
+      };
+    case "scroll":
+      return {
+        action: "scroll",
+        body: {
+          action: "scroll",
+          x: input.x,
+          y: input.y,
+          direction: input.direction,
+          amount: input.amount ?? 3,
+        },
+      };
+    case "type":
+      return { action: "type", body: { action: "type", text: input.text } };
+    case "key":
+      return { action: "key", body: { action: "key", keys: input.keys } };
+    case "navigate":
+      return null;
+  }
+};
+
+const WEB_SCROLL_STEP = 120;
+const WEB_AGENT_KEYS: Readonly<Record<string, string>> = {
+  enter: "ENTER",
+  return: "ENTER",
+  tab: "TAB",
+  backspace: "BACKSPACE",
+  escape: "ESCAPE",
+  esc: "ESCAPE",
+  up: "ARROWUP",
+  down: "ARROWDOWN",
+  left: "ARROWLEFT",
+  right: "ARROWRIGHT",
+  arrowup: "ARROWUP",
+  arrowdown: "ARROWDOWN",
+  arrowleft: "ARROWLEFT",
+  arrowright: "ARROWRIGHT",
+};
+const WEB_AGENT_MODIFIERS: Readonly<Record<string, WebModifier>> = {
+  ctrl: "ctrl",
+  control: "ctrl",
+  shift: "shift",
+  alt: "alt",
+  option: "alt",
+  cmd: "meta",
+  command: "meta",
+  meta: "meta",
+};
+
+/** A key chord such as `cmd+v` or `shift+tab` in a cloud browser, or null for one it does not take. */
+const webAgentKey = (keys: string): RevylAgentAction | null => {
+  const parts = keys.toLowerCase().split("+");
+  const key = parts.at(-1)!;
+  const modifiers = parts.slice(0, -1).map((part) => WEB_AGENT_MODIFIERS[part]);
+  if (modifiers.some((modifier) => modifier === undefined)) return null;
+  const held = [...new Set(modifiers as ReadonlyArray<WebModifier>)];
+  const named = WEB_AGENT_KEYS[key];
+  if (named) return { action: "key", body: { key: named, modifiers: held } };
+  if (held.length === 1 && (held[0] === "ctrl" || held[0] === "meta") && WEB_HOTKEYS.has(key))
+    return { action: "hotkey", body: { key: key.toUpperCase(), modifiers: ["ctrl"] } };
+  return held.length === 0 && key.length === 1
+    ? { action: "input", body: { text: key, clear_first: false } }
+    : null;
+};
+
+/**
+ * The device-proxy request an agent's input becomes in a cloud browser, in page pixels, or null for
+ * one a browser does not take. Inputs arrive with the fields their action needs.
+ */
+export const webAgentAction = (input: DeviceScreenAction): RevylAgentAction | null => {
+  switch (input.action) {
+    case "click":
+    case "right_click": {
+      const button = input.action === "right_click" ? { button: "right" } : {};
+      return input.target !== undefined
+        ? { action: "tap_target", body: { target: input.target, ...button } }
+        : { action: "tap", body: { x: input.x, y: input.y, ...button } };
+    }
+    case "double_click":
+      return input.target !== undefined
+        ? null
+        : { action: "double_tap", body: { x: input.x, y: input.y } };
+    case "drag":
+      return {
+        action: "drag",
+        body: { start_x: input.x, start_y: input.y, end_x: input.toX, end_y: input.toY },
+      };
+    case "scroll": {
+      const distance = (input.amount ?? 3) * WEB_SCROLL_STEP;
+      const [dx, dy] = {
+        up: [0, -distance],
+        down: [0, distance],
+        left: [-distance, 0],
+        right: [distance, 0],
+      }[input.direction ?? "down"];
+      return { action: "scroll", body: { x: input.x, y: input.y, dx, dy } };
+    }
+    case "type":
+      return { action: "input", body: { text: input.text, clear_first: false } };
+    case "key":
+      return webAgentKey(input.keys ?? "");
+    case "navigate":
+      return { action: "navigate", body: { url: input.url } };
+  }
 };
 
 /** The orientation Revyl can rotate to that is nearest the one the panel asked for. */
@@ -411,6 +684,14 @@ const catalogId = (platform: MobileDevicePlatform) => `revyl:${platform}`;
 const platformName = (platform: MobileDevicePlatform) => (platform === "ios" ? "iOS" : "Android");
 const deviceKind = (platform: MobileDevicePlatform) =>
   platform === "ios" ? "iOS simulator" : "Android emulator";
+/** A device id from a hub path segment, or null for one that is not valid percent-encoding. */
+const decodeSegment = (segment: string) => {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+};
 const RUN_ID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
 /** REVYL_API_URL, or Revyl's API, when it is a bare https origin; otherwise null. */
@@ -442,6 +723,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
   const macs = new Map<string, Mac>();
   /** Macs this server created or started; only these are stopped when T3 lets go of them. */
   const macsStartedHere = new Set<string>();
+  const webs = new Map<string, WebSession>();
   let starting = 0;
   // Bumped by every stop, so an open that finishes after one ends its session instead of keeping it.
   let stops = 0;
@@ -561,14 +843,18 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
   const deviceAction = (lease: Lease, action: string, body?: unknown) =>
     revylJson(lease.apiKey, "POST", proxyRoute(lease, action), body);
 
-  const screenshotOf = (lease: Lease) =>
+  const proxyScreenshot = (target: Pick<Lease, "runId" | "apiKey">) =>
     revyl(
-      lease.apiKey,
-      HttpClientRequest.get(`${apiOrigin}${proxyRoute(lease, "screenshot")}`),
+      target.apiKey,
+      HttpClientRequest.get(`${apiOrigin}${proxyRoute(target, "screenshot")}`),
     ).pipe(
       Effect.flatMap((response) => response.arrayBuffer),
       Effect.map((buffer) => new Uint8Array(buffer)),
       Effect.scoped,
+    );
+
+  const screenshotOf = (lease: Lease) =>
+    proxyScreenshot(lease).pipe(
       Effect.tapError((error) =>
         HttpClientError.isHttpClientError(error) &&
         error.reason._tag === "StatusCodeError" &&
@@ -666,42 +952,33 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
     credential: string | null,
     computerId: string,
   ) {
-    const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(OPEN_TIMEOUT);
-    const waitFor = Effect.fn("RevylDeviceHost.waitForMac")(function* <A, E>(
-      read: Effect.Effect<A | null, E>,
-      what: string,
-    ) {
+    const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(MAC_START_TIMEOUT);
+    // A restarted Mac reports running while it still names its last run, whose session has ended,
+    // so each poll reads the computer again and takes only a live session's stream.
+    const readFeed = Effect.gen(function* () {
+      const computer = yield* readComputer(credential, computerId);
+      if (computer?.state !== "running" || !computer.run_session_id) return null;
+      const feed = yield* macJson(
+        credential,
+        "GET",
+        `/api/v1/execution/device-sessions/${encodeURIComponent(computer.run_session_id)}?include_computers=true`,
+      ).pipe(Effect.flatMap(decodeScreenFeed));
+      if (!feed.whep_url || (feed.status && !LIVE_SESSION_STATES.has(feed.status))) return null;
+      return { ...feed, whep_url: feed.whep_url };
+    });
+    const feed = yield* Effect.gen(function* () {
       while ((yield* Clock.currentTimeMillis) < deadline) {
-        const value = yield* read.pipe(
+        const feed = yield* readFeed.pipe(
           Effect.catchIf(
             (error) => !isUnavailable(error),
             () => Effect.succeed(null),
           ),
         );
-        if (value !== null) return value;
+        if (feed !== null) return feed;
         yield* Effect.sleep(MAC_POLL);
       }
-      return yield* unavailable(`The Revyl Mac did not ${what} in time.`);
+      return yield* unavailable("The Revyl Mac did not start in time.");
     });
-    const runSessionId = yield* waitFor(
-      readComputer(credential, computerId).pipe(
-        Effect.map((computer) =>
-          computer?.state === "running" ? (computer.run_session_id ?? null) : null,
-        ),
-      ),
-      "start",
-    );
-    const feed = yield* waitFor(
-      macJson(
-        credential,
-        "GET",
-        `/api/v1/execution/device-sessions/${encodeURIComponent(runSessionId)}?include_computers=true`,
-      ).pipe(
-        Effect.flatMap(decodeScreenFeed),
-        Effect.map((feed) => (feed.whep_url ? { ...feed, whep_url: feed.whep_url } : null)),
-      ),
-      "publish its screen",
-    );
     const iceServers = yield* macJson(
       credential,
       "GET",
@@ -810,10 +1087,172 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
       Effect.map(({ png }) => new Uint8Array(Buffer.from(png, "base64"))),
     );
 
+  const touchMac = (mac: Mac) =>
+    Clock.currentTimeMillis.pipe(
+      Effect.map((now) => {
+        mac.activeAt = now;
+      }),
+    );
+
+  /** An agent's input, failing with what Revyl said when it refuses one. */
+  const agentAct = <E>(
+    sent: Effect.Effect<HttpClientResponse.HttpClientResponse, E, Scope.Scope>,
+  ) =>
+    sent.pipe(
+      Effect.flatMap((response) =>
+        response.status >= 200 && response.status < 300
+          ? Effect.void
+          : response.text.pipe(
+              Effect.orElseSucceed(() => ""),
+              Effect.flatMap((text) =>
+                Effect.fail(
+                  new DeviceOperationError({
+                    operation: "input",
+                    reason: "command_failed",
+                    cause: `Revyl answered ${response.status}${text ? `: ${truncate(text, 300)}` : ""}`,
+                  }),
+                ),
+              ),
+            ),
+      ),
+      Effect.timeout(AGENT_ACTION_TIMEOUT),
+      Effect.scoped,
+      Effect.mapError((cause) =>
+        cause instanceof DeviceOperationError
+          ? cause
+          : new DeviceOperationError({
+              operation: "input",
+              reason: isUnavailable(cause) ? "command_failed" : "request_failed",
+              cause: isUnavailable(cause) ? cause.reason : cause,
+            }),
+      ),
+    );
+
   const macAct = (mac: Mac, action: MacScreenAction) =>
     macJson(mac.credential, "POST", computerRoute(mac.computerId, "/screen/actions"), {
       action,
       screenshot: false,
+    });
+
+  /** The organization's Revyl web apps, or null when Revyl did not list them. */
+  const listWebApps = currentApiKey.pipe(
+    Effect.flatMap((apiKey) => revylJson(apiKey, "GET", "/api/v1/apps/?platform=web&limit=50")),
+    Effect.flatMap(decodeWebApps),
+    Effect.map(({ items }) => items),
+    Effect.tapError((cause) => Effect.logDebug("Revyl did not list web apps", { cause })),
+    Effect.orElseSucceed(() => null),
+  );
+
+  /** Ends a cloud browser session; one that fails to stop ends at Revyl's own idle limit. */
+  const stopWeb = (apiKey: string, sessionId: string) =>
+    revylJson(
+      apiKey,
+      "POST",
+      `/api/v1/execution/device/sessions/${encodeURIComponent(sessionId)}/stop`,
+    ).pipe(
+      Effect.andThen(Effect.logInfo("Stopped a Revyl web session", { sessionId })),
+      Effect.tapError((cause) =>
+        Effect.logWarning("Could not stop a Revyl web session", { sessionId, cause }),
+      ),
+      Effect.ignore,
+    );
+
+  const releaseWeb = (web: WebSession) =>
+    Effect.suspend(() => {
+      webs.delete(web.deviceId);
+      return stopWeb(web.apiKey, web.sessionId);
+    });
+
+  /** Starts a cloud browser on a web app and waits until Revyl publishes its page. */
+  const openWeb = Effect.fn("RevylDeviceHost.openWeb")(
+    function* (device: DeviceHost.HostDevice) {
+      const apiKey = yield* currentApiKey;
+      const stopsAtOpen = stops;
+      const started = yield* revylJson(apiKey, "POST", "/api/v1/execution/start_device", {
+        platform: "web",
+        app_id: device.id.slice(WEB_CATALOG_PREFIX.length),
+        is_simulation: false,
+      }).pipe(Effect.flatMap(decodeStartedDevice));
+      const sessionId = started.session_id;
+      if (!sessionId)
+        return yield* unavailable(
+          `Revyl did not open the browser (${started.error ?? "no session"}).`,
+        );
+      return yield* Effect.gen(function* () {
+        const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(OPEN_TIMEOUT);
+        const feed = yield* Effect.gen(function* () {
+          while (true) {
+            const feed = yield* revylJson(
+              apiKey,
+              "GET",
+              `/api/v1/execution/device-sessions/${encodeURIComponent(sessionId)}`,
+            ).pipe(Effect.flatMap(decodeScreenFeed));
+            if (feed.whep_url) return { ...feed, whep_url: feed.whep_url };
+            if (feed.status && !LIVE_SESSION_STATES.has(feed.status))
+              return yield* unavailable(
+                `The Revyl browser ${feed.status}${feed.error_message ? `: ${feed.error_message}` : "."}`,
+              );
+            if ((yield* Clock.currentTimeMillis) >= deadline)
+              return yield* unavailable("The Revyl browser did not open in time.");
+            yield* Effect.sleep(WEB_POLL);
+          }
+        });
+        const runId = feed.workflow_run_id ?? started.workflow_run_id;
+        if (!runId) return yield* unavailable("Revyl named no run for the browser.");
+        const iceServers = yield* revylJson(
+          apiKey,
+          "GET",
+          "/api/v1/execution/streaming/viewer-ice-servers",
+        ).pipe(
+          Effect.flatMap(decodeViewerIceServers),
+          Effect.map(({ ice_servers }) => ice_servers),
+          Effect.orElseSucceed(() => []),
+        );
+        const width = feed.screen_width ?? 1280;
+        const height = feed.screen_height ?? 800;
+        const web: WebSession = {
+          deviceId: device.id,
+          sessionId,
+          runId,
+          platform: "web",
+          apiKey,
+          screen: { width, height, orientation: width > height ? "landscape_left" : "portrait" },
+          whepUrl: feed.whep_url,
+          iceServers,
+          views: new Map(),
+        };
+        if (stops !== stopsAtOpen)
+          return yield* unavailable("Device support stopped while the browser was opening.");
+        webs.set(web.deviceId, web);
+        yield* FiberMap.run(
+          maxAge,
+          web.deviceId,
+          Effect.sleep(Duration.minutes(config.maxSessionMinutes)).pipe(
+            Effect.andThen(
+              Effect.logInfo("Ending Revyl web session at its maximum age", { sessionId }),
+            ),
+            Effect.andThen(releaseWeb(web)),
+          ),
+        );
+        return web.deviceId;
+      }).pipe(
+        Effect.onExit((exit) =>
+          exit._tag === "Success" ? Effect.void : stopWeb(apiKey, sessionId),
+        ),
+      );
+    },
+    Effect.mapError((error) =>
+      error._tag === "DeviceHostUnavailableError"
+        ? error
+        : unavailable("Revyl did not answer.", error),
+    ),
+  );
+
+  const webAct = (web: WebSession, { action, body }: WebPageAction) =>
+    revylJson(web.apiKey, "POST", proxyRoute(web, action), {
+      ...body,
+      ...(action === "input" ? { clear_first: false } : {}),
+      skip_settle: true,
     });
 
   const agentEnvironment = (apiKey: string, stateDir: string): NodeJS.ProcessEnv => ({
@@ -910,7 +1349,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
 
   const reserveSlot = slotLock.withPermit(
     Effect.suspend(() => {
-      if (leases.size + macs.size + starting >= config.maxSessions) {
+      if (leases.size + macs.size + webs.size + starting >= config.maxSessions) {
         return Effect.fail(
           unavailable(
             `${config.label} is limited to ${config.maxSessions} ${config.maxSessions === 1 ? "device" : "devices"} at once. Close one in the Device panel first.`,
@@ -1063,6 +1502,11 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
       const { computers: listedMacs, detail } = config.macs
         ? yield* listMacs
         : { computers: [], detail: undefined };
+      const webApps = config.webApps ? yield* listWebApps : [];
+      const incompletePlatforms = [
+        ...(listedMacs === null ? ["macos" as const] : []),
+        ...(webApps === null ? ["web" as const] : []),
+      ];
       return {
         devices: [
           ...phoneDevices(),
@@ -1089,17 +1533,33 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
                   physical: false,
                 })),
               ]),
+          ...(webApps ?? []).map((app): DeviceHost.HostDevice => {
+            const id = `${WEB_CATALOG_PREFIX}${app.id}`;
+            return {
+              id,
+              platform: "web",
+              name: app.name,
+              version: "Browser",
+              booted: webs.has(id),
+              physical: false,
+            };
+          }),
         ],
         detail,
-        ...(listedMacs === null ? { incompletePlatforms: ["macos" as const] } : {}),
+        ...(incompletePlatforms.length > 0 ? { incompletePlatforms } : {}),
       };
     }),
     boot: (device, context) =>
-      leases.has(device.id) || macs.has(device.id)
+      leases.has(device.id) || macs.has(device.id) || webs.has(device.id)
         ? Effect.succeed(device.id)
         : Effect.acquireUseRelease(
             reserveSlot,
-            () => (device.platform === "macos" ? openMac(device) : openLease(device, context)),
+            () =>
+              device.platform === "macos"
+                ? openMac(device)
+                : device.platform === "web"
+                  ? openWeb(device)
+                  : openLease(device, context),
             () => Effect.sync(() => void starting--),
           ).pipe(
             Effect.mapError(
@@ -1114,35 +1574,79 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
             ),
           ),
     attach: () => Effect.void,
-    shutdown: (device) => {
+    shutdown: Effect.fn("RevylDeviceHost.shutdown")(function* (device) {
+      const web = webs.get(device.id);
+      if (web) {
+        yield* FiberMap.remove(maxAge, device.id);
+        return yield* releaseWeb(web);
+      }
       const mac = macs.get(device.id);
-      if (mac)
-        return FiberMap.remove(maxAge, macIdleKey(mac.computerId)).pipe(
-          Effect.andThen(releaseMac(mac)),
-        );
+      if (mac) {
+        yield* FiberMap.remove(maxAge, macIdleKey(mac.computerId));
+        return yield* releaseMac(mac);
+      }
       if (device.platform === "macos")
-        return macCredential.pipe(
+        return yield* macCredential.pipe(
           Effect.flatMap((credential) => stopMac(credential, device.id)),
           Effect.ignore,
         );
-      return Option.match(leaseFor(device.id), {
-        onNone: () => Effect.void,
-        onSome: (lease) =>
-          FiberMap.remove(maxAge, lease.runId).pipe(Effect.andThen(releaseLease(lease))),
-      });
-    },
+      const lease = leases.get(device.id);
+      if (!lease) return;
+      yield* FiberMap.remove(maxAge, lease.runId);
+      yield* releaseLease(lease);
+    }),
     screenshot: (device) => {
       const mac = macs.get(device.id);
-      if (mac) return macScreenshot(mac).pipe(Effect.mapError(operationError("screenshot")));
+      if (mac)
+        return touchMac(mac).pipe(
+          Effect.andThen(macScreenshot(mac)),
+          Effect.mapError(operationError("screenshot")),
+        );
+      const web = webs.get(device.id);
+      if (web) return proxyScreenshot(web).pipe(Effect.mapError(operationError("screenshot")));
       return Option.match(leaseFor(device.id), {
         onNone: () =>
           Effect.fail(operationError("screenshot")(new Error("The Revyl session has ended"))),
         onSome: (lease) => screenshotOf(lease).pipe(Effect.mapError(operationError("screenshot"))),
       });
     },
+    act: Effect.fn("RevylDeviceHost.act")(function* (device, input) {
+      const mac = macs.get(device.id);
+      const web = webs.get(device.id);
+      const request = mac ? macAgentAction(input) : web ? webAgentAction(input) : null;
+      if (!request)
+        return yield* new DeviceActionUnavailableError({
+          operation: input.action === "key" ? `key ${input.keys}` : input.action,
+          platform: device.platform,
+          reason: "unsupported",
+        });
+      if (mac) {
+        yield* touchMac(mac);
+        return yield* agentAct(
+          macSend(
+            mac.credential,
+            apiRequest("POST", computerRoute(mac.computerId, "/screen/actions"), {
+              action: request.body,
+              screenshot: false,
+            }),
+          ),
+        );
+      }
+      return yield* agentAct(
+        http.execute(
+          apiRequest("POST", proxyRoute(web!, request.action), request.body).pipe(
+            HttpClientRequest.bearerToken(web!.apiKey),
+          ),
+        ),
+      );
+    }),
     agentEndpoint: (deviceId) =>
-      macs.has(deviceId)
-        ? Effect.fail(unavailable("Device tools cannot drive a Revyl Mac."))
+      macs.has(deviceId) || webs.has(deviceId)
+        ? Effect.fail(
+            unavailable(
+              `agent-device cannot drive a Revyl ${macs.has(deviceId) ? "Mac" : "web browser"}; use device_input.`,
+            ),
+          )
         : Option.match(leaseFor(deviceId), {
             onNone: () => Effect.fail(unavailable("This Revyl session has ended.")),
             onSome: (lease) =>
@@ -1159,7 +1663,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
 
   /** Starts a WebRTC view: the client's JSON offer goes to Revyl's WHEP endpoint as SDP. */
   const offer = Effect.fn("RevylDeviceHost.offer")(function* (
-    lease: Lease | Mac,
+    lease: Lease | Mac | WebSession,
     request: HttpServerRequest.HttpServerRequest,
   ) {
     const { sdp, sessionId } = yield* request.json.pipe(Effect.flatMap(decodeOffer));
@@ -1192,7 +1696,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
   });
 
   const closeView = Effect.fn("RevylDeviceHost.closeView")(function* (
-    lease: Lease | Mac,
+    lease: Lease | Mac | WebSession,
     request: HttpServerRequest.HttpServerRequest,
   ) {
     const { sessionId } = yield* request.json.pipe(Effect.flatMap(decodeClose));
@@ -1339,34 +1843,50 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
   });
 
   /**
-   * serve-sim's input socket for a Mac. Touches become clicks, right clicks for long presses, and
-   * drags; keys become typed text, or chords for shortcuts and named keys. Requests go one at a
-   * time, in order, and keys typed while one is in flight go together.
+   * serve-sim's input socket for a desktop screen: a Mac's, or a cloud browser's page. Touches and
+   * key presses become the screen's own actions, which go one at a time, in order; text typed
+   * while one is in flight goes together.
    */
-  const macInput = Effect.fn("RevylDeviceHost.macInput")(function* (
-    mac: Mac,
+  const screenInput = Effect.fn("RevylDeviceHost.screenInput")(function* <
+    A extends { readonly action: string },
+  >(
     request: HttpServerRequest.HttpServerRequest,
+    target: {
+      readonly screen: PanelScreen;
+      readonly touch: (start: TouchPoint, end: TouchPoint, heldMs: number, screen: Screen) => A;
+      readonly key: (usage: number, held: ReadonlySet<number>) => A | null;
+      /** The text an action types, or null for one that types nothing. */
+      readonly typed: (action: A) => string | null;
+      readonly type: (text: string) => A;
+      readonly send: (action: A) => ReturnType<typeof revylJson>;
+      readonly onInput?: (at: number) => void;
+    },
   ) {
     const socket = yield* request.upgrade;
     yield* Effect.scoped(
       Effect.gen(function* () {
         const { write } = yield* socket.writer;
         const { pull } = yield* socket.reader;
-        const queued = yield* Queue.unbounded<MacScreenAction>();
-        const held: Array<MacScreenAction> = [];
+        const queued = yield* Queue.unbounded<A>();
+        const held: Array<A> = [];
         const next = Effect.gen(function* () {
           let action = held.shift() ?? (yield* Queue.take(queued));
-          if (action.action === "type") {
+          const first = target.typed(action);
+          if (first !== null) {
             held.push(...(yield* Queue.clear(queued)));
-            const typing = held.findIndex((later) => later.action !== "type");
-            const text = [action, ...held.splice(0, typing === -1 ? held.length : typing)]
-              .flatMap((typed) => (typed.action === "type" ? [typed.text] : []))
-              .join("");
-            action = { action: "type", text };
+            const typing = held.findIndex((later) => target.typed(later) === null);
+            const rest = held
+              .splice(0, typing === -1 ? held.length : typing)
+              .map((typed) => target.typed(typed) ?? "");
+            action = target.type([first, ...rest].join(""));
           }
-          yield* macAct(mac, action).pipe(
+          const sent = action;
+          yield* target.send(sent).pipe(
             Effect.tapError((cause) =>
-              Effect.logWarning("Revyl did not take Mac input", { action: action.action, cause }),
+              Effect.logWarning("Revyl did not take screen input", {
+                action: sent.action,
+                cause,
+              }),
             ),
             Effect.ignore,
           );
@@ -1374,7 +1894,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
         yield* Effect.forkScoped(Effect.forever(next));
 
         yield* write(tagged(IOS_TAG_INPUT_ADMITTED));
-        yield* write(tagged(IOS_TAG_SCREEN_CONFIG, mac.screen));
+        yield* write(tagged(IOS_TAG_SCREEN_CONFIG, target.screen));
         let touch: { readonly start: TouchPoint; readonly at: number } | null = null;
         const modifiers = new Set<number>();
         while (true) {
@@ -1382,28 +1902,28 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
             if (typeof frame === "string" || frame.length < 2) continue;
             const json = new TextDecoder().decode(frame.subarray(1));
             const now = yield* Clock.currentTimeMillis;
-            let action: MacScreenAction | null = null;
+            let action: A | null = null;
             if (frame[0] === IOS_MSG_KEY) {
               const key = decodeKey(json);
               if (Option.isNone(key)) continue;
               const { type, usage } = key.value;
-              if (isMacModifier(usage)) {
+              if (isModifierKey(usage)) {
                 if (type === "down") modifiers.add(usage);
                 else modifiers.delete(usage);
                 continue;
               }
-              if (type === "down") action = macKeyAction(usage, modifiers);
+              if (type === "down") action = target.key(usage, modifiers);
             } else if (frame[0] === IOS_MSG_TOUCH) {
               const event = decodeTouch(json);
               if (Option.isNone(event)) continue;
               if (event.value.type === "begin") touch = { start: event.value, at: now };
               if (event.value.type === "end" && touch) {
-                action = macTouchAction(touch.start, event.value, now - touch.at, mac.screen);
+                action = target.touch(touch.start, event.value, now - touch.at, target.screen);
                 touch = null;
               }
             }
             if (!action) continue;
-            mac.activeAt = now;
+            target.onInput?.(now);
             yield* Queue.offer(queued, action);
           }
         }
@@ -1412,17 +1932,41 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
     return HttpServerResponse.empty();
   });
 
+  const macInput = (mac: Mac, request: HttpServerRequest.HttpServerRequest) =>
+    screenInput<MacScreenAction>(request, {
+      screen: mac.screen,
+      touch: macTouchAction,
+      key: macKeyAction,
+      typed: (action) => (action.action === "type" ? action.text : null),
+      type: (text) => ({ action: "type", text }),
+      send: (action) => macAct(mac, action),
+      onInput: (at) => {
+        mac.activeAt = at;
+      },
+    });
+
+  const webInput = (web: WebSession, request: HttpServerRequest.HttpServerRequest) =>
+    screenInput<WebPageAction>(request, {
+      screen: web.screen,
+      touch: webTouchAction,
+      key: webKeyAction,
+      typed: (action) => (action.action === "input" ? action.body.text : null),
+      type: (text) => ({ action: "input", body: { text } }),
+      send: (action) => webAct(web, action),
+    });
+
   const serve: NonNullable<DeviceHost.DeviceHostReady["serve"]> = Effect.fn(
     "RevylDeviceHost.serve",
   )(function* (request, hubPath, search) {
     const stream = STREAM_PATH.exec(hubPath);
     const webrtc = WEBRTC_PATH.exec(hubPath);
-    // Device ids are Revyl run ids, which URL encoding leaves unchanged.
-    const deviceId = stream?.[1] ?? webrtc?.[1] ?? search.get("device");
+    const segment = stream?.[1] ?? webrtc?.[1];
+    const deviceId = segment === undefined ? search.get("device") : decodeSegment(segment);
     const notFound = HttpServerResponse.text("Not Found", { status: 404 });
     const mac = deviceId === null ? undefined : macs.get(deviceId);
+    const web = deviceId === null ? undefined : webs.get(deviceId);
     const lease = Option.getOrUndefined(leaseFor(deviceId));
-    const target = mac ?? lease;
+    const target = mac ?? web ?? lease;
     if (!target) return notFound;
     if (hubPath === API_PATH)
       return HttpServerResponse.jsonUnsafe({
@@ -1438,7 +1982,11 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
     const answer = Effect.gen(function* () {
       if (hubPath === SCREENSHOT_PATH)
         return HttpServerResponse.uint8Array(
-          mac ? yield* macScreenshot(mac) : yield* screenshotOf(lease!),
+          mac
+            ? yield* macScreenshot(mac)
+            : web
+              ? yield* proxyScreenshot(web)
+              : yield* screenshotOf(lease!),
           {
             contentType: "image/png",
             headers: { "cache-control": "no-store, no-transform" },
@@ -1447,7 +1995,11 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
       if (webrtc?.[2] === "offer") return yield* offer(target, request);
       if (webrtc?.[2] === "close") return yield* closeView(target, request);
       if (hubPath !== INPUT_PATH) return notFound;
-      return mac ? yield* macInput(mac, request) : yield* input(lease!, request);
+      return mac
+        ? yield* macInput(mac, request)
+        : web
+          ? yield* webInput(web, request)
+          : yield* input(lease!, request);
     });
     return yield* answer.pipe(
       Effect.catchCause((cause) =>
@@ -1518,13 +2070,20 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
     yield* FiberMap.clear(maxAge);
     yield* Effect.forEach([...leases.values()], releaseLease, { discard: true, concurrency: 4 });
     yield* Effect.forEach([...macs.values()], releaseMac, { discard: true, concurrency: 4 });
+    yield* Effect.forEach([...webs.values()], releaseWeb, { discard: true, concurrency: 4 });
   }).pipe(Effect.ignore);
   yield* Effect.addFinalizer(() => stopAll);
 
   const platformAvailability = (platform: DevicePlatform) =>
     (platform === "macos" ? macCredential : currentApiKey).pipe(
       Effect.map((): DevicePlatformAvailability =>
-        (platform === "macos" ? config.macs : appUrls[platform])
+        (
+          platform === "macos"
+            ? config.macs
+            : platform === "web"
+              ? config.webApps
+              : appUrls[platform]
+        )
           ? { platform, available: true }
           : {
               platform,
@@ -1532,7 +2091,9 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
               reason:
                 platform === "macos"
                   ? `Turn on Revyl Macs for ${config.label}.`
-                  : `Set an ${platformName(platform)} app URL for ${config.label}.`,
+                  : platform === "web"
+                    ? `Turn on Revyl web apps for ${config.label}.`
+                    : `Set an ${platformName(platform)} app URL for ${config.label}.`,
             },
       ),
       Effect.catch((error) =>
@@ -1553,6 +2114,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
         yield* platformAvailability("ios"),
         yield* platformAvailability("android"),
         yield* platformAvailability("macos"),
+        yield* platformAvailability("web"),
       ],
       hubInstalled: true,
       agentDeviceInstalled: true,

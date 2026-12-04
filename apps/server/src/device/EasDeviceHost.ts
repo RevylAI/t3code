@@ -491,7 +491,8 @@ export const make = Effect.fn("EasDeviceHost.make")(function* (config: EasDevice
     startedIn: number,
   ) {
     const platform = device.platform;
-    if (platform === "macos") return yield* unavailable("Expo Simulators has no Macs.");
+    if (platform === "macos" || platform === "web")
+      return yield* unavailable("Expo Simulators has only iOS simulators and Android emulators.");
     const name = `T3 Code · ${config.label} · ${(yield* Random.nextIntBetween(0, 0xffffff)).toString(16).padStart(6, "0")}`;
     // The credential comes first: without one, the answer is how to sign in,
     // not that the limit is reached.

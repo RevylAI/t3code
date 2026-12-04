@@ -6,6 +6,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -21,6 +22,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import type * as DeviceHost from "./DeviceHost.ts";
 import { AGENT_DEVICE_VERSION } from "./DeviceToolchain.ts";
 import * as RevylDeviceHost from "./RevylDeviceHost.ts";
 import * as RevylOAuth from "./RevylOAuth.ts";
@@ -38,6 +40,7 @@ const config = (overrides: Partial<RevylDeviceHostConfig> = {}): RevylDeviceHost
   maxSessionMinutes: 30,
   macs: false,
   macIdleMinutes: 15,
+  webApps: false,
   androidAppUrl: ANDROID_APP,
   ...overrides,
 });
@@ -81,6 +84,13 @@ const fakeRevyl = Effect.gen(function* () {
   >();
   let rotated = false;
   let sessionEnded = false;
+  const web = { status: "running", stops: [] as Array<string> };
+  /** Runs whose stop is still settling, and starts the computer names only after some reads. */
+  const restarts = {
+    stopping: new Set<string>(),
+    staleReads: 0,
+    pending: new Map<string, string>(),
+  };
   const http = HttpClient.make((request) =>
     Effect.sync(() => {
       const url = new URL(request.url);
@@ -154,18 +164,28 @@ const fakeRevyl = Effect.gen(function* () {
         if ((computer[2] === "/stop" || computer[2] === "/start") && request.body._tag !== "Empty")
           return json({ detail: "invalid_request" }, 422);
         switch (computer[2]) {
-          case undefined:
+          case undefined: {
+            const pending = restarts.pending.get(known.computer_id);
+            if (pending && restarts.staleReads-- <= 0) {
+              known.run_session_id = pending;
+              restarts.pending.delete(known.computer_id);
+            }
             return json({
               state: known.state === "running" ? "active" : "stopped",
               persistent: known,
             });
+          }
           case "/stop":
             known.state = "stopped";
+            restarts.stopping.add(known.run_session_id);
             return json({ state: "stopped" });
-          case "/start":
+          case "/start": {
             known.state = "running";
-            known.run_session_id = `run-${++known.runs}`;
+            const next = `run-${++known.runs}`;
+            if (restarts.staleReads > 0) restarts.pending.set(known.computer_id, next);
+            else known.run_session_id = next;
             return json({ computer_id: known.computer_id, state: "starting" });
+          }
           case "/screen/actions":
             Queue.offerUnsafe(macActions, body());
             return json({ screenshot: null });
@@ -173,7 +193,32 @@ const fakeRevyl = Effect.gen(function* () {
             return json({ width: 1280, height: 800, png: btoa("mac-png") });
         }
       }
-      if (/\/execution\/device-sessions\/run-\d+$/.test(url.pathname))
+      if (url.pathname === "/api/v1/apps/")
+        return json({ items: [{ id: "app-1", name: "Docs", platform: "web" }], total: 1 });
+      if (url.pathname === "/api/v1/execution/start_device")
+        return json({ session_id: "web-session", workflow_run_id: "web-run", platform: "web" });
+      if (url.pathname === "/api/v1/execution/device-sessions/web-session")
+        return json(
+          web.status === "running"
+            ? {
+                status: "running",
+                whep_url: WHEP,
+                workflow_run_id: "web-run",
+                screen_width: 1280,
+                screen_height: 800,
+              }
+            : { status: web.status, error_message: "The page did not load" },
+        );
+      if (url.pathname === "/api/v1/execution/device/sessions/web-session/stop") {
+        web.stops.push("web-session");
+        return json({ success: true });
+      }
+      if (url.pathname.endsWith("/device-proxy/web-run/screenshot"))
+        return HttpClientResponse.fromWeb(request, new Response("page-png"));
+      const run = /\/execution\/device-sessions\/(run-\d+)$/.exec(url.pathname)?.[1];
+      if (run && restarts.stopping.has(run))
+        return json({ status: "stopping", whep_url: "https://bridge.test/play/stale" });
+      if (run)
         return json({ status: "running", whep_url: WHEP, screen_width: 1280, screen_height: 800 });
       if (url.pathname.endsWith("/streaming/viewer-ice-servers"))
         return json({ ice_servers: [{ urls: "turn:turn.test" }], refresh_after_seconds: 600 });
@@ -190,15 +235,18 @@ const fakeRevyl = Effect.gen(function* () {
             : { screen_width: 1080, screen_height: 2400, device_connected: true },
         );
       if (url.pathname.endsWith("/reset_video")) return json({ success: true });
-      const action = /\/device-proxy\/[^/]+\/(tap|input|key|set_orientation)$/.exec(
-        url.pathname,
-      )?.[1];
+      const action =
+        /\/device-proxy\/[^/]+\/(tap|tap_target|double_tap|longpress|drag|scroll|input|key|hotkey|navigate|set_orientation)$/.exec(
+          url.pathname,
+        )?.[1];
       if (action) {
         if (action === "set_orientation") rotated = true;
-        Queue.offerUnsafe(actions, {
-          action,
-          body: JSON.parse(new TextDecoder().decode((request.body as { body: Uint8Array }).body)),
-        });
+        const sent = JSON.parse(
+          new TextDecoder().decode((request.body as { body: Uint8Array }).body),
+        );
+        if (action === "navigate" && sent.url === "not-a-url")
+          return json({ detail: "url must start with http" }, 422);
+        Queue.offerUnsafe(actions, { action, body: sent });
         return json({ success: true });
       }
       return json({}, 404);
@@ -225,7 +273,18 @@ const fakeRevyl = Effect.gen(function* () {
   const endSession = () => {
     sessionEnded = true;
   };
-  return { http, runner, requests, ran, actions, macActions, computers, endSession };
+  return {
+    http,
+    runner,
+    requests,
+    ran,
+    actions,
+    macActions,
+    computers,
+    web,
+    restarts,
+    endSession,
+  };
 });
 
 const makeSecretResolver = () =>
@@ -706,19 +765,46 @@ describe("Revyl panel touches", () => {
   });
 });
 
-describe("Revyl Macs", () => {
-  const frame = (tag: number, payload: unknown) =>
-    new Uint8Array([tag, ...new TextEncoder().encode(JSON.stringify(payload))]);
-  const key = (usage: number) => [
-    frame(0x06, { type: "down", usage }),
-    frame(0x06, { type: "up", usage }),
-  ];
-  const held = (modifier: number, usage: number) => [
-    frame(0x06, { type: "down", usage: modifier }),
-    ...key(usage),
-    frame(0x06, { type: "up", usage: modifier }),
-  ];
+const frame = (tag: number, payload: unknown) =>
+  new Uint8Array([tag, ...new TextEncoder().encode(JSON.stringify(payload))]);
+const key = (usage: number) => [
+  frame(0x06, { type: "down", usage }),
+  frame(0x06, { type: "up", usage }),
+];
+const held = (modifier: number, usage: number) => [
+  frame(0x06, { type: "down", usage: modifier }),
+  ...key(usage),
+  frame(0x06, { type: "up", usage: modifier }),
+];
 
+/** Opens the panel's input socket to a device: frames go in, and what the host writes comes out. */
+const connectInput = (ready: DeviceHost.DeviceHostReady, deviceId: string) =>
+  Effect.gen(function* () {
+    const incoming = yield* Queue.unbounded<Uint8Array>();
+    const outgoing = yield* Queue.unbounded<unknown>();
+    const socket = Socket.make({
+      reader: Effect.succeed({ pull: Queue.takeAll(incoming), upgrade: () => Effect.void }),
+      writer: Effect.succeed({
+        write: (chunk) =>
+          Queue.offer(
+            outgoing,
+            JSON.parse(new TextDecoder().decode((chunk as Uint8Array).subarray(1)) || "null"),
+          ),
+        writeAll: () => Effect.void,
+      }),
+    });
+    const upgraded: HttpServerRequest.HttpServerRequest = Object.create(get("/x"), {
+      upgrade: { value: Effect.succeed(socket) },
+    });
+    yield* ready.serve!(
+      upgraded,
+      "/vendor/serve-sim/helper/ws",
+      new URLSearchParams({ device: deviceId }),
+    ).pipe(Effect.forkChild);
+    return { incoming, outgoing };
+  });
+
+describe("Revyl Macs", () => {
   const openMac = (revyl: Effect.Success<typeof fakeRevyl>, hostConfig = config({ macs: true })) =>
     Effect.gen(function* () {
       const scope = yield* Scope.make();
@@ -874,6 +960,38 @@ describe("Revyl Macs", () => {
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
+  it.effect("streams a reopened Mac's new run, not the last run that is still stopping", () =>
+    Effect.gen(function* () {
+      const revyl = yield* fakeRevyl;
+      revyl.computers.set("mac-1", {
+        computer_id: "mac-1",
+        state: "stopped",
+        run_session_id: "run-1",
+        runs: 1,
+      });
+      revyl.restarts.stopping.add("run-1");
+      revyl.restarts.staleReads = 1;
+      const scope = yield* Scope.make();
+      const host = yield* makeHost(revyl, config({ macs: true }), scope);
+      const ready = yield* host.ensureReady(() => Effect.void);
+      const stopped = (yield* ready.devices.list).devices.find((device) => device.id === "mac-1");
+
+      const booting = yield* ready.devices.boot(stopped!).pipe(Effect.forkChild);
+      yield* TestClock.adjust("3 seconds");
+      expect(yield* Fiber.join(booting)).toBe("mac-1");
+      yield* ready.serve!(
+        post("/x", { type: "offer", sdp: "offer-sdp", sessionId: "view-a", codec: "h264" }),
+        "/vendor/serve-sim/helper/mac-1/webrtc/offer",
+        new URLSearchParams(),
+      );
+      expect(revyl.requests.at(-1)).toMatchObject({
+        method: "POST",
+        url: "https://bridge.test/play/live-1",
+      });
+      yield* Scope.close(scope, Exit.void);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
   it.effect(
     "lists a Mac another client is running as running, and opens and leaves it without a start or stop",
     () =>
@@ -956,27 +1074,7 @@ describe("Revyl Macs", () => {
     Effect.gen(function* () {
       const revyl = yield* fakeRevyl;
       const { scope, ready, deviceId } = yield* openMac(revyl);
-      const incoming = yield* Queue.unbounded<Uint8Array>();
-      const outgoing = yield* Queue.unbounded<unknown>();
-      const socket = Socket.make({
-        reader: Effect.succeed({ pull: Queue.takeAll(incoming), upgrade: () => Effect.void }),
-        writer: Effect.succeed({
-          write: (chunk) =>
-            Queue.offer(
-              outgoing,
-              JSON.parse(new TextDecoder().decode((chunk as Uint8Array).subarray(1)) || "null"),
-            ),
-          writeAll: () => Effect.void,
-        }),
-      });
-      const upgraded: HttpServerRequest.HttpServerRequest = Object.create(get("/x"), {
-        upgrade: { value: Effect.succeed(socket) },
-      });
-      yield* ready.serve!(
-        upgraded,
-        "/vendor/serve-sim/helper/ws",
-        new URLSearchParams({ device: deviceId }),
-      ).pipe(Effect.forkChild);
+      const { incoming, outgoing } = yield* connectInput(ready, deviceId);
       expect(yield* Queue.take(outgoing)).toBeNull();
       expect(yield* Queue.take(outgoing)).toEqual({
         width: 1280,
@@ -1024,6 +1122,45 @@ describe("Revyl Macs", () => {
   );
 });
 
+describe("Revyl Mac agent input", () => {
+  it.effect(
+    "clicks a described target, double-clicks, scrolls, and presses chords for an agent",
+    () =>
+      Effect.gen(function* () {
+        const revyl = yield* fakeRevyl;
+        const scope = yield* Scope.make();
+        const host = yield* makeHost(revyl, config({ macs: true }), scope);
+        const ready = yield* host.ensureReady(() => Effect.void);
+        const catalog = (yield* ready.devices.list).devices.find(
+          (device) => device.id === "revyl:macos",
+        )!;
+        const deviceId = yield* ready.devices.boot(catalog);
+        const mac = { ...catalog, id: deviceId, booted: true };
+
+        yield* ready.devices.act!(mac, { action: "click", target: "the Finder icon" });
+        yield* ready.devices.act!(mac, { action: "double_click", x: 10, y: 20 });
+        yield* ready.devices.act!(mac, { action: "scroll", x: 640, y: 400, direction: "down" });
+        yield* ready.devices.act!(mac, { action: "key", keys: "cmd+shift+n" });
+        const sent = [];
+        for (let index = 0; index < 4; index++) sent.push(yield* Queue.take(revyl.macActions));
+        expect(sent).toEqual([
+          { action: { action: "click", target: "the Finder icon" }, screenshot: false },
+          { action: { action: "click", x: 10, y: 20, count: 2 }, screenshot: false },
+          {
+            action: { action: "scroll", x: 640, y: 400, direction: "down", amount: 3 },
+            screenshot: false,
+          },
+          { action: { action: "key", keys: "cmd+shift+n" }, screenshot: false },
+        ]);
+        const refused = yield* Effect.flip(
+          ready.devices.act!(mac, { action: "navigate", url: "https://example.com" }),
+        );
+        expect(refused.message).toBe("Device navigate is not supported on macos.");
+        yield* Scope.close(scope, Exit.void);
+      }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+});
+
 describe("Revyl Mac keys", () => {
   it.each([
     [0x0b, [], { action: "type", text: "h" }],
@@ -1065,5 +1202,201 @@ describe("Revyl Mac keys", () => {
         end_y: 400,
       },
     );
+  });
+});
+
+describe("Revyl web apps", () => {
+  const WEB_DEVICE = "revyl:web:app-1";
+
+  const openWeb = (revyl: Effect.Success<typeof fakeRevyl>) =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const host = yield* makeHost(revyl, config({ webApps: true }), scope);
+      const ready = yield* host.ensureReady(() => Effect.void);
+      const app = (yield* ready.devices.list).devices.find((device) => device.platform === "web");
+      return { scope, ready, app: app!, deviceId: yield* ready.devices.boot(app!) };
+    });
+
+  it.effect("opens a listed web app in a cloud browser, streams it, and stops it on close", () =>
+    Effect.gen(function* () {
+      const revyl = yield* fakeRevyl;
+      const { scope, ready, app, deviceId } = yield* openWeb(revyl);
+
+      expect(app).toMatchObject({ id: WEB_DEVICE, name: "Docs", booted: false });
+      expect(deviceId).toBe(WEB_DEVICE);
+      const start = revyl.requests.find(({ url }) => url.endsWith("/execution/start_device"));
+      expect(JSON.parse(start!.body)).toEqual({
+        platform: "web",
+        app_id: "app-1",
+        is_simulation: false,
+      });
+      expect(
+        (yield* ready.devices.list).devices.find((device) => device.id === WEB_DEVICE)?.booted,
+      ).toBe(true);
+
+      const answer = yield* ready.serve!(
+        post("/x", { type: "offer", sdp: "offer-sdp", sessionId: "view-a", codec: "h264" }),
+        `/vendor/serve-sim/helper/${encodeURIComponent(deviceId)}/webrtc/offer`,
+        new URLSearchParams(),
+      );
+      expect(yield* Effect.promise(() => webResponse(answer).json())).toEqual({
+        type: "answer",
+        sdp: "answer-sdp",
+      });
+      expect(new TextDecoder().decode(yield* ready.devices.screenshot(app))).toBe("page-png");
+
+      yield* ready.devices.shutdown(app);
+      expect(revyl.web.stops).toEqual(["web-session"]);
+      expect(
+        (yield* ready.devices.list).devices.find((device) => device.id === WEB_DEVICE)?.booted,
+      ).toBe(false);
+      yield* Scope.close(scope, Exit.void);
+      expect(revyl.web.stops).toEqual(["web-session"]);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("stops a browser that fails to open and says why", () =>
+    Effect.gen(function* () {
+      const revyl = yield* fakeRevyl;
+      revyl.web.status = "failed";
+      const exit = yield* openWeb(revyl).pipe(Effect.exit);
+      expect(Exit.isFailure(exit) && JSON.stringify(exit.cause)).toContain(
+        "The Revyl browser failed: The page did not load",
+      );
+      expect(revyl.web.stops).toEqual(["web-session"]);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("turns panel taps, drags, typing, and shortcuts into page actions", () =>
+    Effect.gen(function* () {
+      const revyl = yield* fakeRevyl;
+      const { scope, ready, deviceId } = yield* openWeb(revyl);
+      const { incoming, outgoing } = yield* connectInput(ready, deviceId);
+      expect(yield* Queue.take(outgoing)).toBeNull();
+      expect(yield* Queue.take(outgoing)).toEqual({
+        width: 1280,
+        height: 800,
+        orientation: "landscape_left",
+      });
+
+      yield* Queue.offerAll(incoming, [
+        frame(0x03, { type: "begin", x: 0.5, y: 0.25 }),
+        frame(0x03, { type: "end", x: 0.5, y: 0.25 }),
+        frame(0x03, { type: "begin", x: 0.5, y: 0.75 }),
+        frame(0x03, { type: "end", x: 0.5, y: 0.25 }),
+        ...held(0xe1, 0x0b),
+        ...key(0x0c),
+        ...key(0x28),
+        ...held(0xe3, 0x04),
+      ]);
+      const sent: Array<unknown> = [];
+      while (sent.length < 2) sent.push(yield* Queue.take(revyl.actions));
+      expect(sent).toEqual([
+        { action: "tap", body: { x: 640, y: 200, skip_settle: true } },
+        { action: "scroll", body: { x: 640, y: 600, dx: 0, dy: 400, skip_settle: true } },
+      ]);
+      let typed = "";
+      let next = (yield* Queue.take(revyl.actions)) as { action: string; body: any };
+      while (next.action === "input") {
+        expect(next.body).toMatchObject({ clear_first: false, skip_settle: true });
+        typed += next.body.text;
+        next = (yield* Queue.take(revyl.actions)) as { action: string; body: any };
+      }
+      expect(typed).toBe("Hi");
+      expect(next).toEqual({
+        action: "key",
+        body: { key: "ENTER", modifiers: [], skip_settle: true },
+      });
+      expect(yield* Queue.take(revyl.actions)).toEqual({
+        action: "hotkey",
+        body: { key: "A", modifiers: ["ctrl"], skip_settle: true },
+      });
+      yield* Scope.close(scope, Exit.void);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+});
+
+describe("Revyl web agent input", () => {
+  it.effect("clicks, scrolls, types, presses keys, and navigates in a browser for an agent", () =>
+    Effect.gen(function* () {
+      const revyl = yield* fakeRevyl;
+      const scope = yield* Scope.make();
+      const host = yield* makeHost(revyl, config({ webApps: true }), scope);
+      const ready = yield* host.ensureReady(() => Effect.void);
+      const app = (yield* ready.devices.list).devices.find((device) => device.platform === "web")!;
+      yield* ready.devices.boot(app);
+
+      yield* ready.devices.act!(app, { action: "click", target: "the Search field" });
+      yield* ready.devices.act!(app, { action: "right_click", x: 5, y: 6 });
+      yield* ready.devices.act!(app, { action: "type", text: "Revyl" });
+      yield* ready.devices.act!(app, { action: "key", keys: "enter" });
+      yield* ready.devices.act!(app, { action: "key", keys: "cmd+a" });
+      yield* ready.devices.act!(app, { action: "scroll", x: 640, y: 400, direction: "up" });
+      yield* ready.devices.act!(app, { action: "navigate", url: "https://example.com" });
+      const sent: Array<unknown> = [];
+      while (sent.length < 7) sent.push(yield* Queue.take(revyl.actions));
+      expect(sent).toEqual([
+        { action: "tap_target", body: { target: "the Search field" } },
+        { action: "tap", body: { x: 5, y: 6, button: "right" } },
+        { action: "input", body: { text: "Revyl", clear_first: false } },
+        { action: "key", body: { key: "ENTER", modifiers: [] } },
+        { action: "hotkey", body: { key: "A", modifiers: ["ctrl"] } },
+        { action: "scroll", body: { x: 640, y: 400, dx: 0, dy: -360 } },
+        { action: "navigate", body: { url: "https://example.com" } },
+      ]);
+
+      const refused = yield* Effect.flip(
+        ready.devices.act!(app, { action: "navigate", url: "not-a-url" }),
+      );
+      expect(refused._tag === "DeviceOperationError" && refused.cause).toBe(
+        'Revyl answered 422: {"detail":"url must start with http"}',
+      );
+      const unsupported = yield* Effect.flip(
+        ready.devices.act!(app, { action: "key", keys: "cmd+z" }),
+      );
+      expect(unsupported.message).toBe("Device key cmd+z is not supported on web.");
+      yield* Scope.close(scope, Exit.void);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.each([
+    ["shift+tab", { action: "key", body: { key: "TAB", modifiers: ["shift"] } }],
+    ["Escape", { action: "key", body: { key: "ESCAPE", modifiers: [] } }],
+    ["ctrl+v", { action: "hotkey", body: { key: "V", modifiers: ["ctrl"] } }],
+    ["x", { action: "input", body: { text: "x", clear_first: false } }],
+    ["cmd+shift+a", null],
+    ["hyper+a", null],
+  ] as const)("turns the chord %s into a page action", (keys, expected) => {
+    expect(RevylDeviceHost.webAgentAction({ action: "key", keys })).toEqual(expected);
+  });
+});
+
+describe("Revyl web keys", () => {
+  it.each([
+    [0x0b, [], { action: "input", body: { text: "h" } }],
+    [0x0b, [0xe1], { action: "input", body: { text: "H" } }],
+    [0x28, [], { action: "key", body: { key: "ENTER", modifiers: [] } }],
+    [0x2b, [0xe1], { action: "key", body: { key: "TAB", modifiers: ["shift"] } }],
+    [0x52, [], { action: "key", body: { key: "ARROWUP", modifiers: [] } }],
+    [0x06, [0xe3], { action: "hotkey", body: { key: "C", modifiers: ["ctrl"] } }],
+    [0x19, [0xe0], { action: "hotkey", body: { key: "V", modifiers: ["ctrl"] } }],
+    [0x1d, [0xe3], null],
+    [0x04, [0xe3, 0xe1], null],
+    [0x64, [], null],
+  ] as const)("maps HID usage %s with modifiers %j", (usage, modifiers, expected) => {
+    expect(RevylDeviceHost.webKeyAction(usage, new Set(modifiers))).toEqual(expected);
+  });
+
+  it("taps on a short touch, long-presses a held one, and scrolls the way a moved one drags", () => {
+    const screen = { width: 1280, height: 800 };
+    expect(
+      RevylDeviceHost.webTouchAction({ x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 }, 100, screen),
+    ).toEqual({ action: "tap", body: { x: 640, y: 400 } });
+    expect(
+      RevylDeviceHost.webTouchAction({ x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 }, 9_000, screen),
+    ).toEqual({ action: "longpress", body: { x: 640, y: 400, duration_ms: 5_000 } });
+    expect(
+      RevylDeviceHost.webTouchAction({ x: 0.5, y: 0.9 }, { x: 0.25, y: 0.4 }, 100, screen),
+    ).toEqual({ action: "scroll", body: { x: 640, y: 720, dx: 320, dy: 400 } });
   });
 });
