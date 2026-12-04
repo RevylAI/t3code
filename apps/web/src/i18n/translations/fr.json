@@ -13357,5 +13357,6 @@
   "06b77f3c66438d3b": "Enregistrez l’hôte avec un ID client pour vous connecter.",
   "547880c4244d6119": "Terminez la connexion à Revyl dans le navigateur de l’ordinateur du serveur.",
   "e2fa8ab80b979b14": "Revyl a mis fin à cette connexion. Reconnectez-vous, ou déconnectez-vous pour utiliser la clé d’API.",
-  "fdad26fb3905aad6": "Une fois connecté, les Mac Revyl utilisent la connexion au lieu de la clé d’API ; les téléphones continuent d’utiliser la clé."
+  "fdad26fb3905aad6": "Une fois connecté, les Mac Revyl utilisent la connexion au lieu de la clé d’API ; les téléphones continuent d’utiliser la clé.",
+  "396180efa14c1fe8": "Aperçu : Revyl n'enregistre les applications de connexion que sur staging. En production, laissez l'ID client vide et l'hôte utilise sa clé API."
 }

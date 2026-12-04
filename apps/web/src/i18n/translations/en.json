@@ -13365,5 +13365,6 @@
   "06b77f3c66438d3b": "Save the host with a client ID to sign in.",
   "547880c4244d6119": "Finish signing in to Revyl in the browser on the server's computer.",
   "e2fa8ab80b979b14": "Revyl ended this sign-in. Sign in again, or sign out to use the API key.",
-  "fdad26fb3905aad6": "Signed in, Revyl Macs use the sign-in instead of the API key; phones keep using the key."
+  "fdad26fb3905aad6": "Signed in, Revyl Macs use the sign-in instead of the API key; phones keep using the key.",
+  "396180efa14c1fe8": "Preview: Revyl registers sign-in apps on staging only. On production, leave the client ID empty and the host uses its API key."
 }

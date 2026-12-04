@@ -13358,5 +13358,6 @@
   "06b77f3c66438d3b": "Speichere den Host mit einer Client-ID, um dich anzumelden.",
   "547880c4244d6119": "Schließe die Anmeldung bei Revyl im Browser auf dem Computer des Servers ab.",
   "e2fa8ab80b979b14": "Revyl hat diese Anmeldung beendet. Melde dich erneut an oder melde dich ab, um den API-Schlüssel zu verwenden.",
-  "fdad26fb3905aad6": "Angemeldet verwenden Revyl-Macs die Anmeldung statt des API-Schlüssels; Telefone verwenden weiterhin den Schlüssel."
+  "fdad26fb3905aad6": "Angemeldet verwenden Revyl-Macs die Anmeldung statt des API-Schlüssels; Telefone verwenden weiterhin den Schlüssel.",
+  "396180efa14c1fe8": "Vorschau: Revyl registriert Anmelde-Apps nur auf Staging. Lass die Client-ID in der Produktion leer, dann verwendet der Host seinen API-Schlüssel."
 }

@@ -13364,5 +13364,6 @@
   "06b77f3c66438d3b": "Spara värden med ett klient-ID för att logga in.",
   "547880c4244d6119": "Slutför inloggningen till Revyl i webbläsaren på serverns dator.",
   "e2fa8ab80b979b14": "Revyl avslutade den här inloggningen. Logga in igen, eller logga ut för att använda API-nyckeln.",
-  "fdad26fb3905aad6": "När du är inloggad använder Revyl-Mac-datorer inloggningen i stället för API-nyckeln; telefoner fortsätter använda nyckeln."
+  "fdad26fb3905aad6": "När du är inloggad använder Revyl-Mac-datorer inloggningen i stället för API-nyckeln; telefoner fortsätter använda nyckeln.",
+  "396180efa14c1fe8": "Förhandsversion: Revyl registrerar inloggningsappar endast i staging. I produktion lämnar du klient-ID:t tomt så använder värden sin API-nyckel."
 }

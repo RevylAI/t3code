@@ -13365,5 +13365,6 @@
   "06b77f3c66438d3b": "Zapisz hosta z identyfikatorem klienta, aby się zalogować.",
   "547880c4244d6119": "Dokończ logowanie do Revyl w przeglądarce na komputerze serwera.",
   "e2fa8ab80b979b14": "Revyl zakończył to logowanie. Zaloguj się ponownie lub wyloguj się, aby używać klucza API.",
-  "fdad26fb3905aad6": "Po zalogowaniu Maki Revyl używają logowania zamiast klucza API; telefony nadal używają klucza."
+  "fdad26fb3905aad6": "Po zalogowaniu Maki Revyl używają logowania zamiast klucza API; telefony nadal używają klucza.",
+  "396180efa14c1fe8": "Wersja zapoznawcza: Revyl rejestruje aplikacje logowania tylko na środowisku staging. W środowisku produkcyjnym zostaw identyfikator klienta pusty, a host użyje swojego klucza API."
 }

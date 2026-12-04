@@ -320,6 +320,12 @@ export function RevylDeviceHostEditor(props: {
                 key.
               </T>
             </p>
+            <p className="text-xs text-muted-foreground">
+              <T>
+                Preview: Revyl registers sign-in apps on staging only. On production, leave the
+                client ID empty and the host uses its API key.
+              </T>
+            </p>
             {!props.isNew &&
             props.host.oauthClientId !== undefined &&
             draft.oauthClientId === props.host.oauthClientId ? (

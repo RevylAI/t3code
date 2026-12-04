@@ -13352,5 +13352,6 @@
   "06b77f3c66438d3b": "Guarda el host con un ID de cliente para iniciar sesión.",
   "547880c4244d6119": "Termina de iniciar sesión en Revyl en el navegador del equipo del servidor.",
   "e2fa8ab80b979b14": "Revyl finalizó esta sesión. Vuelve a iniciar sesión o ciérrala para usar la clave de API.",
-  "fdad26fb3905aad6": "Con la sesión iniciada, los Macs de Revyl usan la sesión en lugar de la clave de API; los teléfonos siguen usando la clave."
+  "fdad26fb3905aad6": "Con la sesión iniciada, los Macs de Revyl usan la sesión en lugar de la clave de API; los teléfonos siguen usando la clave.",
+  "396180efa14c1fe8": "Vista previa: Revyl registra aplicaciones de inicio de sesión solo en staging. En producción, deja vacío el ID de cliente y el host usa su clave de API."
 }
