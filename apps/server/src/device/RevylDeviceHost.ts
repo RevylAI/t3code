@@ -809,11 +809,12 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
   const macSend = Effect.fn("RevylDeviceHost.macSend")(function* (
     credential: string | null,
     request: HttpClientRequest.HttpClientRequest,
+    timeout: Duration.Input = REQUEST_TIMEOUT,
   ) {
     const send = (bearer: string) =>
       http
         .execute(request.pipe(HttpClientRequest.bearerToken(bearer)))
-        .pipe(Effect.timeout(REQUEST_TIMEOUT));
+        .pipe(Effect.timeout(timeout));
     if (credential !== null) return yield* send(credential);
     const token = yield* signedInToken();
     let response = yield* send(token);
@@ -1653,6 +1654,7 @@ export const make = Effect.fn("RevylDeviceHost.make")(function* (
               action: request.body,
               screenshot: false,
             }),
+            AGENT_ACTION_TIMEOUT,
           ),
         );
       }

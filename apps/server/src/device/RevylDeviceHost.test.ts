@@ -91,8 +91,10 @@ const fakeRevyl = Effect.gen(function* () {
     staleReads: 0,
     pending: new Map<string, string>(),
   };
-  const http = HttpClient.make((request) =>
-    Effect.sync(() => {
+  /** Seconds Revyl takes to answer a Mac screen action, as when it is finding a described target. */
+  const slow = { macActionSeconds: 0 };
+  const http = HttpClient.make((request) => {
+    const answer = Effect.sync(() => {
       const url = new URL(request.url);
       requests.push({
         method: request.method,
@@ -250,8 +252,11 @@ const fakeRevyl = Effect.gen(function* () {
         return json({ success: true });
       }
       return json({}, 404);
-    }),
-  );
+    });
+    return slow.macActionSeconds > 0 && request.url.endsWith("/screen/actions")
+      ? Effect.delay(answer, `${slow.macActionSeconds} seconds`)
+      : answer;
+  });
   const runner = ProcessRunner.ProcessRunner.of({
     run: (input) =>
       Effect.gen(function* () {
@@ -283,6 +288,7 @@ const fakeRevyl = Effect.gen(function* () {
     computers,
     web,
     restarts,
+    slow,
     endSession,
   };
 });
@@ -1152,6 +1158,34 @@ describe("Revyl Macs", () => {
 });
 
 describe("Revyl Mac agent input", () => {
+  it.effect("waits past the request timeout while Revyl finds an agent's described target", () =>
+    Effect.gen(function* () {
+      const revyl = yield* fakeRevyl;
+      const scope = yield* Scope.make();
+      const host = yield* makeHost(revyl, config({ macs: true }), scope);
+      const ready = yield* host.ensureReady(() => Effect.void);
+      const catalog = (yield* ready.devices.list).devices.find(
+        (device) => device.id === "revyl:macos",
+      )!;
+      const deviceId = yield* ready.devices.boot(catalog);
+      const mac = { ...catalog, id: deviceId, booted: true };
+      revyl.slow.macActionSeconds = 20;
+
+      const clicking = yield* ready.devices.act!(mac, {
+        action: "click",
+        target: "the Save button",
+      }).pipe(Effect.forkChild);
+      yield* TestClock.adjust("20 seconds");
+      yield* Fiber.join(clicking);
+
+      expect(yield* Queue.take(revyl.macActions)).toEqual({
+        action: { action: "click", target: "the Save button" },
+        screenshot: false,
+      });
+      yield* Scope.close(scope, Exit.void);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
   it.effect(
     "clicks a described target, double-clicks, scrolls, and presses chords for an agent",
     () =>
